@@ -1,58 +1,59 @@
 # 📒 Trading Journal – dziennik tradingowy z Bybit
 
-Lokalna aplikacja w przeglądarce. Sama pobiera Twoje trejdy z Bybit, śledzi otwarte pozycje na żywo, a Ty dopisujesz opis, setup, emocje, błędy, SL/TP i screeny wykresu.
+Dziennik działa w całości w przeglądarce, więc pójdzie na **Chromebooku** bez instalowania czegokolwiek. Można go też zainstalować jako aplikację z ikoną.
 
-## Start
+Sam pobiera Twoje trejdy z Bybit i pokazuje otwarte pozycje na żywo. Do każdego trejdu dopisujesz opis, setup, emocje, błędy, SL/TP i zdjęcia wykresu.
 
-Potrzebujesz **Node.js 18+** (https://nodejs.org).
+## Uruchomienie (raz, ok. 5 minut, wszystko w przeglądarce)
 
-- **Windows:** kliknij dwa razy `start.bat`
-- **Mac/Linux:** `./start.sh`
-- albo ręcznie: `npm install` i potem `npm start`
+Aplikację hostuje darmowy Cloudflare. Na jednym koncie stoją tam strona i mały proxy do Bybit.
 
-Otwórz **http://localhost:3777**.
+1. Załóż darmowe konto na **https://dash.cloudflare.com/sign-up**.
+2. W menu wybierz **Workers & Pages** → **Create** → **Import a repository**.
+3. Połącz GitHub i wybierz repo **hbkh**, a jako gałąź tę, na której jest kod. Ustawienia budowania zostaw domyślne (`npx wrangler deploy`) i kliknij **Deploy**.
+4. Po minucie dostaniesz adres w stylu `https://trading-journal.twoja-nazwa.workers.dev`. Otwórz go w Chrome.
+5. Zainstaluj jako aplikację: ikona ⊕ *Zainstaluj* po prawej stronie paska adresu. Dziennik pojawi się w launcherze Chromebooka jak normalna apka.
 
-Chcesz najpierw zobaczyć, jak to wygląda? Uruchom `npm run demo`: włączy się wersja z 140 przykładowymi trejdami (osobny folder `data-demo/`, prawdziwe dane zostają nietknięte).
+Każda zmiana w repo wdraża się na Cloudflare sama.
+
+Chcesz najpierw zobaczyć, jak to wygląda? W **Ustawieniach** jest przycisk *Wczytaj dane demo*.
+
+### Alternatywa: GitHub Pages + osobny proxy
+Repo → **Settings → Pages** → *Deploy from a branch* → gałąź z kodem, folder **/docs**. Strona będzie pod `https://<login>.github.io/hbkh/`. GitHub Pages nie obsługuje proxy, więc załóż go osobno na Cloudflare: instrukcja jest w aplikacji w **Ustawienia → Proxy** (wklejasz gotowy kod i kopiujesz adres).
 
 ## Podłączenie Bybit
 
 1. Bybit → **API Management** → *Create New Key* → *System-generated*.
-2. Uprawnienia: **Read-Only**. Zaznacz *Contract / Unified Trading* (Orders, Positions) i *Wallet*. Do dziennika uprawnienia do handlu nie są potrzebne.
-3. Wklej API Key i Secret w **Ustawieniach** → *Zapisz*. Pełny import historii (do 2 lat) uruchomi się sam.
+2. Uprawnienia **Read-Only**. Zaznacz *Contract / Unified Trading* (Orders, Positions) i *Wallet*. **Bez ograniczenia IP.**
+3. W aplikacji: **Ustawienia** → wklej API Key i Secret → *Zapisz*. Pełny import historii (do 2 lat) rusza sam.
 
-Klucz zapisuje się tylko lokalnie, w `data/db.json`, i nigdy nie trafia do przeglądarki. Jeśli `api.bybit.com` nie odpowiada, wybierz w ustawieniach sieć **bytick**.
+Klucz jest zapisany tylko w Twojej przeglądarce. Zapytania podpisuje przeglądarka, a proxy jedynie przekazuje je dalej do Bybit, więc klucza nie zna.
 
-## Co działa automatycznie
+## Dlaczego proxy?
+Bybit nie pozwala stronom internetowym wołać swojego REST API (blokada CORS). Dlatego:
+- **pozycje na żywo, saldo i egzekucje** idą WebSocketem prosto z przeglądarki i działają zawsze;
+- **historia trejdów** (closed PnL, egzekucje) idzie przez proxy: plik `docs/proxy-worker.js`, ok. 50 linijek, nic nie zapisuje.
+
+## Co robi samo
 
 | Funkcja | Jak |
 |---|---|
-| Import zamkniętych trejdów | `closed-pnl` + `execution/list` z Bybit, auto-sync co X minut |
+| Import zamkniętych trejdów | przy otwarciu aplikacji, co X minut i po powrocie do karty |
 | Czas otwarcia, opłaty, funding | wyliczane z egzekucji |
-| Częściowe zamknięcia | łączone w jeden trejd (można wyłączyć) |
-| Pozycje na żywo | prywatny WebSocket (pozycje, egzekucje, portfel) + tickery mark price |
-| Notatki do otwartej pozycji | piszesz plan, dodajesz screeny w zakładce *Pozycje live*; po zamknięciu wszystko przechodzi do trejdu |
-| SL / TP i ryzyko → **R** | SL ustawiony na Bybit zapisuje się sam, R liczy się automatycznie |
-| Szczyt/dołek uPnL | zapisywane w trakcie trwania pozycji |
-| Wykres trejdu | świece z Bybit z oznaczonym wejściem, wyjściem, SL i TP; MFE/MAE i efektywność wyjścia |
-| Zdjęcie wykresu | przycisk 📸 zapisuje wykres jako PNG; **Ctrl+V** wkleja screena; link TradingView `tradingview.com/x/...` pobiera snapshot |
-| Sync po zamknięciu pozycji | uruchamia się sam + powiadomienie w przeglądarce |
+| Częściowe zamknięcia | łączone w jeden trejd |
+| Pozycje na żywo | WebSocket Bybit: uPnL, ROE, likwidacja, odległość do SL/TP |
+| Plan do otwartej pozycji | notatki, SL i screeny z *Pozycji live* po zamknięciu przechodzą do trejdu |
+| Wynik w **R** | z SL ustawionego na Bybit, liczony automatycznie |
+| Wykres trejdu | świece z wejściem, wyjściem, SL i TP; MFE/MAE i efektywność wyjścia |
+| Zdjęcia | 📸 zapis wykresu, **Ctrl+V** wkleja screena, link TradingView `tradingview.com/x/...` |
+| Powiadomienia | o zamknięciu pozycji |
 
-## Widoki
-
-- **Dashboard:** Net PnL, win rate, profit factor, expectancy, średni R, drawdown, serie, krzywa kapitału, dzienny PnL, symbole.
-- **Pozycje live:** equity, uPnL na bieżąco, odległość do SL/TP, pasek SL–cena–TP, plan trejdu.
-- **Dziennik:** tabela z filtrami (symbol, notatki, kierunek, wynik, setup, tag/błąd, daty, „bez opisu”), sortowanie, eksport CSV. Kliknięcie otwiera szczegóły (←/→ przełącza trejdy, Esc zamyka).
-- **Kalendarz:** PnL dzień po dniu i tydzień po tygodniu.
-- **Statystyki:** podział wg symboli, setupów, **kosztu błędów**, emocji, tagów, dnia tygodnia, godziny, czasu trzymania, oceny i zgodności z planem. Do tego histogram wyników.
+Aplikacja śledzi pozycje tylko wtedy, gdy jest otwarta. Wszystko, co zamkniesz w międzyczasie, pobierze się przy następnym uruchomieniu.
 
 ## Dane i backup
-
-Wszystko jest w folderze `data/`: `db.json` (trejdy i notatki), `executions.json` oraz `uploads/` (zdjęcia). Na backup wystarczy skopiować ten folder. W ustawieniach jest też eksport CSV i backup/przywracanie JSON.
+Trejdy, notatki i zdjęcia są zapisane **w przeglądarce** (IndexedDB) na Twoim urządzeniu. Co jakiś czas zrób **Ustawienia → Backup** (plik .json ze zdjęciami) i zapisz go np. na Dysku Google. Z tego pliku przywrócisz dane po wyczyszczeniu przeglądarki albo na innym komputerze.
 
 ## Ograniczenia
-
-- Importowane są kontrakty **USDT/USDC perpetual** (opcjonalnie inverse). Spot nie ma „zamkniętego PnL” w API, więc trejdy spot dodajesz ręcznie (**+ Trejd**).
-- Bybit API udostępnia historię z maksymalnie **2 lat**.
-- Czas otwarcia jest wyliczany dla trybu **one-way**. W trybie hedge może być nieprecyzyjny.
-- Domyślnie serwer słucha tylko na `127.0.0.1`. Dostęp z telefonu w sieci domowej: `HOST=0.0.0.0 npm start`. Nie wystawiaj aplikacji do internetu, bo nie ma logowania.
-- Docker: `docker build -t journal . && docker run -p 3777:3777 -v $PWD/data:/app/data journal`
+- Automatycznie importowane są kontrakty USDT/USDC perpetual (opcjonalnie inverse). Trejdy spot dodajesz ręcznie (**+ Trejd**).
+- Bybit API udostępnia historię z maksymalnie 2 lat.
+- Czas otwarcia jest wyliczany dla trybu **one-way**.

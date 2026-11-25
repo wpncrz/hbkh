@@ -56,12 +56,8 @@ const fromLocalInput = (v) => (v ? new Date(v).getTime() : null);
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 async function api(path, opts = {}) {
-  const o = { ...opts, headers: { ...(opts.headers || {}) } };
-  if (o.body && !(o.body instanceof FormData) && typeof o.body !== 'string') { o.body = JSON.stringify(o.body); o.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(path, o);
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
-  return j;
+  const r = await Backend.route(opts.method || 'GET', path, opts.body ?? {});
+  return r === undefined ? r : JSON.parse(JSON.stringify(r));
 }
 
 function toast(title, body = '', kind = '', ms = 4500, action) {
@@ -258,7 +254,7 @@ function renderDashboard(el) {
 
   if (!S.trades.length) {
     el.insertAdjacentHTML('beforeend', `<div class="card empty"><div class="big">📒</div><h2>Twój dziennik jest pusty</h2>
-      <p>${S.settings.hasKeys ? 'Kliknij <b>Sync Bybit</b>, żeby pobrać historię trejdów.' : 'Podłącz Bybit w <a href="#/settings">Ustawieniach</a> (klucz Read-Only), a trejdy pobiorą się automatycznie.'}<br>Możesz też dodać trejd ręcznie przyciskiem <b>+ Trejd</b>.</p></div>`);
+      <p>${S.settings.hasKeys ? 'Kliknij <b>Sync Bybit</b>, żeby pobrać historię trejdów.' : 'Podłącz Bybit w <a href="#/settings">Ustawieniach</a> (klucz Read-Only), a trejdy pobiorą się automatycznie.'}<br>Możesz też dodać trejd ręcznie przyciskiem <b>+ Trejd</b>.</p><button class="btn" onclick="Backend.loadDemo();loadTrades()">Podgląd na danych demo</button></div>`);
     return;
   }
 
@@ -399,7 +395,7 @@ function renderJournal(el) {
     <select id="fsrc"><option value="">Źródło</option><option value="bybit" ${f.source === 'bybit' ? 'selected' : ''}>Bybit</option><option value="manual" ${f.source === 'manual' ? 'selected' : ''}>Ręczne</option></select>
     <input type="date" id="ffrom" value="${f.from}" title="Od"> <input type="date" id="fto" value="${f.to}" title="Do">
     <button class="btn ghost sm" id="freset">Wyczyść</button>
-    <a class="btn sm" href="/api/export.csv" style="margin-left:auto">⬇ CSV</a>
+    <button class="btn sm" onclick="Backend.exportCsv()" style="margin-left:auto">⬇ CSV</button>
   </div>
   <div id="jsum" class="kpis"></div>
   <div class="card" style="padding:0"><div class="tbl-wrap" id="jtable"></div></div>`;
@@ -1083,7 +1079,7 @@ function renderSettings(el) {
     <div>
       <div class="card settings-section"><h3>Połączenie z Bybit</h3>
         <div class="grid" style="gap:12px">
-          <div class="hint">Utwórz klucz na <a href="https://www.bybit.com/app/user/api-management" target="_blank" rel="noopener">bybit.com → API Management</a>: typ <b>System-generated</b>, uprawnienia <b>Read-Only</b> (zaznacz Contract / Unified Trading – Orders & Positions oraz Wallet). Klucz jest zapisany tylko lokalnie w <code>data/db.json</code>.</div>
+          <div class="hint">Utwórz klucz na <a href="https://www.bybit.com/app/user/api-management" target="_blank" rel="noopener">bybit.com → API Management</a>: typ <b>System-generated</b>, uprawnienia <b>Read-Only</b> (zaznacz Contract / Unified Trading – Orders & Positions oraz Wallet). <b>Nie ustawiaj ograniczenia IP</b>. Klucz zostaje tylko w tej przeglądarce (IndexedDB na Twoim urządzeniu).</div>
           <label class="f">API Key ${s.hasKeys ? `<span class="pos">✓ zapisany (${esc(s.apiKeyMasked)})</span>` : ''}<input type="text" id="apiKey" placeholder="${s.hasKeys ? 'zostaw puste, aby nie zmieniać' : 'API Key'}" autocomplete="off"></label>
           <label class="f">API Secret<input type="password" id="apiSecret" placeholder="${s.hasKeys ? '••••••••' : 'API Secret'}" autocomplete="new-password"></label>
           <div class="grid g2">
@@ -1100,6 +1096,23 @@ function renderSettings(el) {
             <label class="toggle"><input type="checkbox" data-cat="inverse" ${s.categories?.includes('inverse') ? 'checked' : ''}> Inverse</label></div></div>
           <div class="row"><button class="btn primary" id="saveKeys">Zapisz</button><button class="btn" id="testKeys">Testuj połączenie</button>${s.hasKeys ? '<button class="btn ghost danger" id="clearKeys">Usuń klucze</button>' : ''}</div>
           <div id="testRes" class="hint"></div>
+        </div>
+      </div>
+      <div class="card settings-section"><h3>Proxy do historii trejdów <span class="right" id="proxyState"></span></h3>
+        <div class="grid" style="gap:12px">
+          <div class="hint">Pozycje na żywo działają od razu. Żeby <b>pobrać historię trejdów</b>, przeglądarka potrzebuje pośrednika: Bybit blokuje zapytania REST ze stron (CORS). Jeśli ta aplikacja działa na Cloudflare (instrukcja w README), proxy jest już wbudowane i pole poniżej zostaw puste.</div>
+          <label class="f">Adres proxy (opcjonalnie)<input type="text" id="proxyUrl" value="${esc(s.proxyUrl || '')}" placeholder="https://bybit-proxy.twoja-nazwa.workers.dev"></label>
+          <div class="row"><button class="btn primary" id="saveProxy">Zapisz</button><button class="btn" id="testProxy">Testuj połączenie</button><button class="btn ghost" id="copyWorker">📋 Kopiuj kod proxy</button></div>
+          <div id="proxyRes" class="hint"></div>
+          <details><summary style="cursor:pointer;font-weight:600">Jak założyć własne proxy (darmowe, ok. 3 min, z Chromebooka)</summary>
+            <ol class="hint" style="padding-left:18px;margin:8px 0 0">
+              <li>Wejdź na <a href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener">dash.cloudflare.com</a> i załóż darmowe konto.</li>
+              <li><b>Compute (Workers)</b> → <b>Workers & Pages</b> → <b>Create</b> → <b>Start with Hello World</b>, nazwij np. <code>bybit-proxy</code> → <b>Deploy</b>.</li>
+              <li>Kliknij <b>Edit code</b>, usuń wszystko i wklej kod z przycisku <b>📋 Kopiuj kod proxy</b> → <b>Deploy</b>.</li>
+              <li>Skopiuj adres workera (<code>https://bybit-proxy.…workers.dev</code>), wklej go wyżej i kliknij <b>Zapisz</b>.</li>
+            </ol>
+            <div class="hint" style="margin-top:6px">Proxy tylko przekazuje zapytania do Bybit. Nic nie zapisuje, a klucza nie zna, bo przeglądarka podpisuje zapytania sama.</div>
+          </details>
         </div>
       </div>
       <div class="card settings-section"><h3>Automatyzacja</h3>
@@ -1131,11 +1144,12 @@ function renderSettings(el) {
       </div>
       <div class="card settings-section"><h3>Dane</h3>
         <div class="row">
-          <a class="btn" href="/api/export.csv">⬇ Eksport CSV</a>
-          <a class="btn" href="/api/backup">⬇ Backup JSON</a>
+          <button class="btn" onclick="Backend.exportCsv()">⬇ Eksport CSV</button>
+          <button class="btn" id="backupBtn">⬇ Backup (z zdjęciami)</button>
           <label class="btn">⬆ Przywróć backup<input type="file" accept=".json" id="restore" hidden></label>
         </div>
-        <div class="hint" style="margin-top:10px">Wszystko (trejdy, notatki, zdjęcia) leży w folderze <code>data/</code> obok aplikacji — skopiuj go, żeby zrobić pełny backup razem ze zdjęciami. Trejdów w bazie: <b>${S.trades.length}</b>.</div>
+        <div class="hint" style="margin-top:10px">Trejdy, notatki i zdjęcia są zapisane <b>w tej przeglądarce</b> na Twoim urządzeniu. Rób co jakiś czas backup (plik .json, np. na Dysk Google), bo wyczyszczenie danych przeglądarki je usunie. Backup przywrócisz też na innym komputerze.<br>Trejdów w bazie: <b>${S.trades.length}</b> · ostatni backup: <b>${Backend.lastBackup ? fmtDate(Backend.lastBackup) : 'nigdy'}</b></div>
+        <div class="row" style="margin-top:10px">${Backend.hasDemo ? '<button class="btn danger" id="demoBtn">Usuń dane demo</button>' : '<button class="btn ghost" id="demoBtn">Wczytaj dane demo (podgląd)</button>'}</div>
       </div>
     </div>
   </div>`;
@@ -1159,9 +1173,24 @@ function renderSettings(el) {
     out.innerHTML = 'Testowanie…';
     try {
       const r = await api('/api/bybit/test', { method: 'POST' });
-      out.innerHTML = `<span class="pos">✓ Połączono</span> · UID ${esc(r.uid)} · ${r.readOnly ? '<span class="pos">Read-Only ✓</span>' : '<span class="neg">⚠ klucz ma uprawnienia do handlu – zalecany Read-Only</span>'}${r.equity !== null ? ` · equity ${fmtMoney(r.equity, false)}` : ''}${r.expiredAt ? ` · wygasa ${fmtDate(new Date(r.expiredAt).getTime(), false)}` : ''}`;
+      out.innerHTML = `<span class="pos">✓ Połączono</span> (${esc(r.transport)}) · UID ${esc(r.uid)} · ${r.readOnly ? '<span class="pos">Read-Only ✓</span>' : '<span class="neg">⚠ klucz ma uprawnienia do handlu – zalecany Read-Only</span>'}${r.equity !== null ? ` · equity ${fmtMoney(r.equity, false)}` : ''}${r.expiredAt ? ` · wygasa ${fmtDate(new Date(r.expiredAt).getTime(), false)}` : ''}`;
     } catch (e) { out.innerHTML = `<span class="neg">✗ ${esc(e.message)}</span>`; }
   };
+  const proxyState = () => { $('#proxyState').innerHTML = S.settings.transport ? `<span class="pos">✓ ${esc(S.settings.transport)}</span>` : '<span class="dim">nie sprawdzono</span>'; };
+  proxyState();
+  $('#saveProxy').onclick = async () => { if (await saveSettings({ proxyUrl: $('#proxyUrl').value })) $('#testProxy').click(); };
+  $('#testProxy').onclick = async () => {
+    const out = $('#proxyRes');
+    out.innerHTML = 'Sprawdzanie…';
+    try { const r = await api('/api/proxy/test', { method: 'POST' }); S.settings.transport = r.transport; proxyState(); out.innerHTML = `<span class="pos">✓ Bybit REST działa (${esc(r.transport)})</span>${S.settings.hasKeys ? '' : ' · teraz dodaj klucz API'}`; }
+    catch (e) { S.settings.transport = null; proxyState(); out.innerHTML = `<span class="neg">✗ ${esc(e.message)}</span>`; }
+  };
+  $('#copyWorker').onclick = async () => {
+    try { const code = await (await fetch('proxy-worker.js', { cache: 'no-store' })).text(); await navigator.clipboard.writeText(code); toast('Skopiowano kod proxy', 'Wklej go w edytorze Cloudflare Workers', 'ok'); }
+    catch (e) { window.open('proxy-worker.js', '_blank'); }
+  };
+  $('#backupBtn').onclick = async (e) => { e.target.disabled = true; try { await Backend.backup(); toast('Backup pobrany', '', 'ok'); } finally { e.target.disabled = false; } };
+  $('#demoBtn').onclick = async () => { Backend.hasDemo ? Backend.clearDemo() : Backend.loadDemo(); await loadTrades(); route(); toast(Backend.hasDemo ? 'Wczytano dane demo' : 'Usunięto dane demo', '', 'ok'); };
   const ck = $('#clearKeys'); if (ck) ck.onclick = async () => { if (confirm('Usunąć zapisane klucze API?')) { await saveSettings({ clearKeys: true }, 'Usunięto klucze'); route(); } };
   $('#saveAuto').onclick = () => saveSettings({ liveTracking: $('#liveTracking').checked, mergePartials: $('#mergePartials').checked, notifications: $('#notifications').checked, autoSyncMinutes: Number($('#autoSyncMinutes').value), historyDays: Number($('#historyDays').value) });
   $('#notifications').onchange = (e) => { if (e.target.checked && 'Notification' in window) Notification.requestPermission(); };
@@ -1176,7 +1205,7 @@ function renderSettings(el) {
   });
   $('#restore').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    try { const r = await api('/api/restore', { method: 'POST', body: await f.text(), headers: { 'Content-Type': 'application/json' } }); toast('Przywrócono', `Dodano ${r.added} trejdów`, 'ok'); await loadTrades(); } catch (err) { toast('Błąd', err.message, 'err'); }
+    try { const r = await api('/api/restore', { method: 'POST', body: await f.text() }); toast('Przywrócono', `Dodano ${r.added} trejdów`, 'ok'); await loadTrades(); } catch (err) { toast('Błąd', err.message, 'err'); }
   };
 }
 
@@ -1216,9 +1245,7 @@ async function loadTrades() {
 
 let syncWasRunning = false;
 function connectStream() {
-  const es = new EventSource('/api/stream');
-  es.onmessage = (ev) => {
-    let m; try { m = JSON.parse(ev.data); } catch { return; }
+  Backend.subscribe((m) => {
     switch (m.type) {
       case 'hello':
         S.positions = m.data.positions; S.wallet = m.data.wallet; S.conn = m.data.conn; S.sync = { ...S.sync, ...m.data.sync };
@@ -1260,9 +1287,11 @@ function connectStream() {
       case 'trades':
         if (!S.sync.running) loadTrades();
         break;
+      case 'transport':
+        S.settings.transport = m.data.name;
+        break;
     }
-  };
-  es.onerror = () => { S.conn = { ...S.conn, private: S.conn.private === 'live' ? 'reconnecting' : S.conn.private }; updateTopbar(); };
+  });
 }
 
 // ====================== init ======================
@@ -1274,6 +1303,7 @@ $('#addTradeBtn').onclick = () => manualTradeModal();
 (async function init() {
   applyTheme();
   try {
+    await Backend.init();
     const [settings, trades, live, sync] = await Promise.all([api('/api/settings'), api('/api/trades'), api('/api/live'), api('/api/sync')]);
     S.settings = settings; S.trades = trades; S.positions = live.positions; S.wallet = live.wallet; S.drafts = live.drafts; S.conn = live.conn; S.sync = sync;
   } catch (e) { toast('Nie można połączyć z serwerem', e.message, 'err', 10000); }
@@ -1282,6 +1312,9 @@ $('#addTradeBtn').onclick = () => manualTradeModal();
   updateTopbar();
   connectStream();
   setInterval(updateTopbar, 30000);
+  if (S.trades.length > 20 && Date.now() - (Backend.lastBackup || 0) > 14 * DAY) {
+    setTimeout(() => toast('Zrób kopię zapasową', 'Dane są tylko w tej przeglądarce. Pobierz backup (zajmie chwilę).', '', 12000, { label: '⬇ Pobierz backup', fn: () => Backend.backup() }), 4000);
+  }
   // odśwież szkice, gdy przybywa nowych pozycji
   setInterval(async () => { if (currentView === 'live') { const l = await api('/api/live').catch(() => null); if (l) { for (const [k, d] of Object.entries(l.drafts)) if (!S.drafts[k]) S.drafts[k] = d; } } }, 15000);
 })();
