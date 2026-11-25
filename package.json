@@ -1,0 +1,19 @@
+{
+  "name": "bybit-trading-journal",
+  "version": "1.0.0",
+  "description": "Dziennik tradingowy z automatycznym importem i live śledzeniem pozycji z Bybit",
+  "main": "server/index.js",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "demo": "node scripts/demo.js"
+  },
+  "engines": { "node": ">=18.17" },
+  "dependencies": {
+    "express": "4.21.2",
+    "lightweight-charts": "4.2.0",
+    "multer": "1.4.5-lts.1",
+    "ws": "8.18.0"
+  }
+}
