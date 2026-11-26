@@ -333,29 +333,31 @@ function renderDashPositions() {
 }
 
 // ====================== trades table ======================
-function tradeR(t) { const r = rOf(t); return r === null ? '<span class="dim">—</span>' : `<span class="${cls(r)}">${fmtNum(r)}R</span>`; }
+function tradeR(t) { const r = rOf(t); return r === null ? '<span class="dim">—</span>' : `<span class="${cls(r)}">${fmtNum(r, 1)}R</span>`; }
 function tradesTable(list, sortable = true) {
   const f = S.filters;
   const th = (k, l, r = '') => `<th class="${r}" data-sort="${k}">${l}${sortable && f.sort === k ? (f.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`;
-  return `<table class="tbl"><thead><tr>
-    ${th('closedAt', 'Zamknięcie')}${th('symbol', 'Symbol')}${th('side', 'Kier.')}${th('qty', 'Ilość', 'r')}${th('entryPrice', 'Wejście', 'r')}${th('exitPrice', 'Wyjście', 'r')}
-    ${th('pnl', 'PnL', 'r')}${th('r', 'R', 'r')}${th('dur', 'Czas', 'r')}${th('setup', 'Setup')}<th></th></tr></thead>
+  return `<table class="tbl tbl-trades"><thead><tr>
+    ${th('closedAt', 'Data')}${th('symbol', 'Pozycja')}${th('pnl', 'PnL', 'r')}${th('r', 'R', 'r')}${th('setup', 'Setup', 'hide-sm')}<th></th></tr></thead>
     <tbody>${list.map((t) => `<tr data-id="${t.id}">
       <td class="muted">${fmtDate(t.closedAt)}</td>
-      <td class="sym">${t.favorite ? `<span style="color:var(--accent)">★</span> ` : ''}${esc(t.symbol)}${t.liquidated ? ' <span class="pill short">LIQ</span>' : ''}</td>
-      <td><span class="pill ${String(t.side).toLowerCase()}">${t.side}</span></td>
-      <td class="r num">${fmtQty(t.qty)}</td>
-      <td class="r num">${fmtPrice(t.entryPrice)}</td>
-      <td class="r num">${fmtPrice(t.exitPrice)}</td>
+      <td><span class="sym">${t.favorite ? '<span style="color:var(--accent)">★</span> ' : ''}${esc(t.symbol)}</span> <span class="pill ${String(t.side).toLowerCase()}">${t.side}</span>${t.liquidated ? ' <span class="pill short">LIQ</span>' : ''}</td>
       <td class="r num ${cls(t.pnl)}"><b>${fmtMoney(t.pnl)}</b></td>
       <td class="r num">${tradeR(t)}</td>
-      <td class="r muted">${t.openedAt ? fmtDur(t.closedAt - t.openedAt) : '—'}</td>
-      <td>${t.setup ? `<span class="pill tag">${esc(t.setup)}</span>` : ''} ${(t.tags || []).slice(0, 2).map((x) => `<span class="pill tag">#${esc(x)}</span>`).join(' ')}</td>
-      <td><span class="icons"><span class="${t.notes ? 'on' : ''}" title="Notatka">${ICON.note}</span><span class="${t.screenshots?.length ? 'on' : ''}" title="Zdjęcia">${ICON.img}</span>${t.source === 'bybit' ? `<span title="Import z Bybit" style="color:var(--accent)">${ICON.bolt}</span>` : ''}</span></td>
+      <td class="hide-sm">${t.setup ? `<span class="pill tag">${esc(t.setup)}</span>` : ''}</td>
+      <td class="r"><span class="icons"><span class="${t.notes ? 'on' : ''}" title="Opis">${ICON.note}</span><span class="${t.screenshots?.length || t.drawings?.length ? 'on' : ''}" title="Wykres / zdjęcia">${ICON.img}</span></span><span class="chev">▾</span></td>
     </tr>`).join('')}</tbody></table>`;
 }
-function bindTradeRows(root, list) {
-  root.querySelectorAll('tbody tr[data-id]').forEach((tr) => tr.onclick = () => openTrade(tr.dataset.id, list.map((t) => t.id)));
+function bindTradeRows(root) {
+  root.querySelectorAll('tbody tr[data-id]').forEach((tr) => tr.onclick = () => openTrade(tr.dataset.id));
+}
+
+// otwiera trejd: przejście do dziennika i rozwinięcie wiersza
+let pendingExpand = null, expandedId = null, expandCleanup = null;
+function openTrade(id) {
+  pendingExpand = id;
+  if (currentView === 'journal') { route(); return; }
+  location.hash = '#/journal';
 }
 
 // ====================== journal ======================
@@ -370,82 +372,107 @@ function filterTrades() {
     if (f.result === 'nojournal' && (t.notes || t.screenshots?.length)) return false;
     if (f.result === 'fav' && !t.favorite) return false;
     if (f.setup && t.setup !== f.setup) return false;
-    if (f.tag && !(t.tags || []).includes(f.tag) && !(t.mistakes || []).includes(f.tag)) return false;
-    if (f.source && t.source !== f.source) return false;
     if (f.from && t.closedAt < new Date(f.from + 'T00:00').getTime()) return false;
     if (f.to && t.closedAt > new Date(f.to + 'T23:59:59').getTime()) return false;
     return true;
   });
   const key = f.sort;
-  const val = (t) => key === 'r' ? (rOf(t) ?? -1e9) : key === 'dur' ? (t.openedAt ? t.closedAt - t.openedAt : -1) : t[key];
+  const val = (t) => key === 'r' ? (rOf(t) ?? -1e9) : t[key];
   list.sort((a, b) => { const x = val(a), y = val(b); return (x > y ? 1 : x < y ? -1 : 0) * f.dir; });
   return list;
 }
 
+function collapseTrade() {
+  if (expandCleanup) expandCleanup();
+  expandCleanup = null;
+  $$('.exp-row').forEach((r) => r.remove());
+  $$('tr.open').forEach((r) => r.classList.remove('open'));
+}
+
 function renderJournal(el) {
   const f = S.filters;
+  if (pendingExpand && !filterTrades().some((t) => t.id === pendingExpand)) Object.assign(S.filters, { q: '', side: '', result: '', setup: '', from: '', to: '' });
   const setups = [...new Set([...(S.settings.setups || []), ...S.trades.map((t) => t.setup).filter(Boolean)])];
-  const tags = [...new Set([...S.trades.flatMap((t) => t.tags || []), ...(S.settings.mistakes || [])])];
   el.innerHTML = `<div class="filters">
-    <input type="search" id="fq" placeholder="Szukaj: symbol, notatka, tag…" value="${esc(f.q)}">
-    <select id="fside"><option value="">Long + Short</option><option ${f.side === 'Long' ? 'selected' : ''}>Long</option><option ${f.side === 'Short' ? 'selected' : ''}>Short</option></select>
+    <input type="search" id="fq" placeholder="Szukaj…" value="${esc(f.q)}">
     <select id="fres"><option value="">Wszystkie</option><option value="win" ${f.result === 'win' ? 'selected' : ''}>Zyskowne</option><option value="loss" ${f.result === 'loss' ? 'selected' : ''}>Stratne</option><option value="nojournal" ${f.result === 'nojournal' ? 'selected' : ''}>Bez opisu</option><option value="fav" ${f.result === 'fav' ? 'selected' : ''}>★ Ulubione</option></select>
+    <select id="fside"><option value="">Long + Short</option><option ${f.side === 'Long' ? 'selected' : ''}>Long</option><option ${f.side === 'Short' ? 'selected' : ''}>Short</option></select>
     <select id="fsetup"><option value="">Każdy setup</option>${setups.map((s) => `<option ${f.setup === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
-    <select id="ftag"><option value="">Tag / błąd</option>${tags.map((s) => `<option ${f.tag === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
-    <select id="fsrc"><option value="">Źródło</option><option value="bybit" ${f.source === 'bybit' ? 'selected' : ''}>Bybit</option><option value="manual" ${f.source === 'manual' ? 'selected' : ''}>Ręczne</option></select>
-    <input type="date" id="ffrom" value="${f.from}" title="Od"> <input type="date" id="fto" value="${f.to}" title="Do">
-    <button class="btn ghost sm" id="freset">Wyczyść</button>
-    <button class="btn sm" onclick="Backend.exportCsv()" style="margin-left:auto">⬇ CSV</button>
+    <input type="date" id="ffrom" value="${f.from}" title="Od"><input type="date" id="fto" value="${f.to}" title="Do">
+    ${f.q || f.result || f.side || f.setup || f.from || f.to ? '<button class="btn ghost sm" id="freset">Wyczyść</button>' : ''}
+    <span class="muted" id="jsum" style="margin-left:auto"></span>
   </div>
-  <div id="jsum" class="kpis"></div>
   <div class="card" style="padding:0"><div class="tbl-wrap" id="jtable"></div></div>`;
 
   const draw = () => {
     store.set('filters', S.filters);
+    collapseTrade();
     const list = filterTrades();
     const st = calcStats(list);
-    $('#jsum').innerHTML = kpi('Trejdy', st.n, `${st.wins}W / ${st.losses}L`) + kpi('Net PnL', fmtMoney(st.total), '', cls(st.total)) + kpi('Win rate', fmtPct(st.winRate)) +
-      kpi('Profit factor', st.pf === Infinity ? '∞' : fmtNum(st.pf)) + kpi('Śr. R', st.avgR === null ? '—' : fmtNum(st.avgR) + 'R') + kpi('Opłaty', fmtMoney(-Math.abs(st.fees)), `funding ${fmtMoney(-st.funding)}`, 'neg');
+    $('#jsum').innerHTML = `${st.n} trejdów · <b class="num ${cls(st.total)}">${fmtMoney(st.total)}</b> · WR ${fmtPct(st.winRate, 0)}`;
     const tbl = $('#jtable');
-    tbl.innerHTML = list.length ? tradesTable(list) : '<div class="empty">Brak trejdów dla wybranych filtrów</div>';
-    bindTradeRows(tbl, list);
+    tbl.innerHTML = list.length ? tradesTable(list) : `<div class="empty">${S.trades.length ? 'Brak trejdów dla wybranych filtrów' : 'Brak trejdów – kliknij <b>Sync Bybit</b> albo dodaj trejd ręcznie.'}</div>`;
+    tbl.querySelectorAll('tbody tr[data-id]').forEach((tr) => tr.onclick = () => toggleTrade(tr));
     tbl.querySelectorAll('th[data-sort]').forEach((th) => th.onclick = () => {
       const k = th.dataset.sort;
       if (S.filters.sort === k) S.filters.dir *= -1; else { S.filters.sort = k; S.filters.dir = -1; }
       draw();
     });
+    const want = pendingExpand || expandedId;
+    pendingExpand = null;
+    if (want) {
+      const tr = tbl.querySelector(`tr[data-id="${CSS.escape(want)}"]`);
+      if (tr) { toggleTrade(tr); tr.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+    }
   };
-  const bind = (id, key, ev = 'change') => $('#' + id).addEventListener(ev, (e) => { S.filters[key] = e.target.value; draw(); });
-  bind('fq', 'q', 'input'); bind('fside', 'side'); bind('fres', 'result'); bind('fsetup', 'setup'); bind('ftag', 'tag'); bind('fsrc', 'source'); bind('ffrom', 'from'); bind('fto', 'to');
-  $('#freset').onclick = () => { Object.assign(S.filters, { q: '', side: '', result: '', setup: '', tag: '', source: '', from: '', to: '' }); route(); };
+  const bind = (id, key, ev = 'change') => $('#' + id).addEventListener(ev, (e) => { S.filters[key] = e.target.value; expandedId = null; draw(); });
+  bind('fq', 'q', 'input'); bind('fside', 'side'); bind('fres', 'result'); bind('fsetup', 'setup'); bind('ffrom', 'from'); bind('fto', 'to');
+  const fr = $('#freset'); if (fr) fr.onclick = () => { Object.assign(S.filters, { q: '', side: '', result: '', setup: '', from: '', to: '' }); route(); };
+  viewCleanup.push(collapseTrade);
   draw();
 }
 
+function toggleTrade(tr) {
+  const id = tr.dataset.id;
+  const wasOpen = tr.classList.contains('open');
+  collapseTrade();
+  if (wasOpen) { expandedId = null; return; }
+  const t = S.trades.find((x) => x.id === id);
+  if (!t) return;
+  expandedId = id;
+  tr.classList.add('open');
+  const er = document.createElement('tr');
+  er.className = 'exp-row';
+  er.innerHTML = `<td colspan="${tr.children.length}"><div class="trade-panel"></div></td>`;
+  tr.after(er);
+  expandCleanup = renderTradePanel(er.querySelector('.trade-panel'), t, tr);
+}
+
 // ====================== journal form (shared) ======================
-function journalFormHTML(o, compact = false) {
+function journalFormHTML(o, live = false) {
   const s = S.settings;
   const chips = (list, sel, field, red = false) => list.map((x) => `<span class="chip ${red ? 'red' : ''} ${(sel || []).includes(x) ? 'on' : ''}" data-chip="${field}" data-v="${esc(x)}">${esc(x)}</span>`).join('');
   const setups = [...new Set([...(s.setups || []), o.setup].filter(Boolean))];
-  return `<div class="grid" style="gap:12px">
+  return `<div class="grid jform" style="gap:12px">
     <div class="grid g3">
-      <label class="f">Setup<select data-f="setup"><option value="">—</option>${setups.map((x) => `<option ${o.setup === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
-      <label class="f">Interwał<select data-f="timeframe"><option value="">—</option>${['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W'].map((x) => `<option ${o.timeframe === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
-      <label class="f">Ocena wykonania<span class="stars" data-stars>${[1, 2, 3, 4, 5].map((i) => `<span data-i="${i}" class="${(o.rating || 0) >= i ? 'on' : ''}">★</span>`).join('')}</span></label>
+      <label class="f"><span><i class="dot" style="background:var(--red)"></i>Stop loss</span><input type="number" step="any" data-f="stopLoss" data-num value="${o.stopLoss ?? ''}" placeholder="${o.autoStopLoss ? 'Bybit: ' + o.autoStopLoss : '—'}"></label>
+      <label class="f"><span><i class="dot" style="background:var(--green)"></i>Take profit</span><input type="number" step="any" data-f="takeProfit" data-num value="${o.takeProfit ?? ''}" placeholder="${o.autoTakeProfit ? 'Bybit: ' + o.autoTakeProfit : '—'}"></label>
+      <label class="f"><span><i class="dot" style="background:#f97316"></i>Inwalidacja</span><input type="number" step="any" data-f="invalidation" data-num value="${o.invalidation ?? ''}" placeholder="—"></label>
     </div>
-    <div class="grid g3">
-      <label class="f">Stop loss${o.autoStopLoss && !o.stopLoss ? ` <span class="dim">(z Bybit: ${fmtPrice(o.autoStopLoss)})</span>` : ''}<input type="number" step="any" data-f="stopLoss" data-num value="${o.stopLoss ?? ''}" placeholder="${o.autoStopLoss || ''}"></label>
-      <label class="f">Take profit<input type="number" step="any" data-f="takeProfit" data-num value="${o.takeProfit ?? ''}" placeholder="${o.autoTakeProfit || ''}"></label>
-      <label class="f">Ryzyko $ (→ R)<input type="number" step="any" data-f="risk" data-num value="${o.risk ?? ''}" placeholder="auto z SL"></label>
+    <label class="f">${live ? 'Plan / teza' : 'Opis'}<textarea data-f="notes" rows="4" placeholder="${live ? 'Dlaczego wchodzę? Co unieważnia pomysł? Gdzie cel?' : 'Co się wydarzyło, czy trzymałeś się planu, czego się nauczyłeś…'}">${esc(o.notes || '')}</textarea></label>
+    <div class="row" style="gap:16px">
+      <label class="f" style="flex:1;min-width:140px">Setup<select data-f="setup"><option value="">—</option>${setups.map((x) => `<option ${o.setup === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+      <label class="f">Ocena<span class="stars" data-stars>${[1, 2, 3, 4, 5].map((i) => `<span data-i="${i}" class="${(o.rating || 0) >= i ? 'on' : ''}">★</span>`).join('')}</span></label>
     </div>
-    <label class="f">${compact ? 'Plan / teza trejdu' : 'Opis trejdu'} <textarea data-f="notes" rows="${compact ? 4 : 7}" placeholder="${compact ? 'Dlaczego wchodzę? Gdzie invalidacja? Jaki cel?' : 'Teza, kontekst rynku, co się wydarzyło, jak zarządzałeś pozycją…'}">${esc(o.notes || '')}</textarea></label>
-    <div class="f"><span class="muted" style="font-size:12px">Emocje</span><div class="list-edit">${chips(s.emotions || [], o.emotions, 'emotions')}</div></div>
-    <div class="f"><span class="muted" style="font-size:12px">Błędy</span><div class="list-edit">${chips(s.mistakes || [], o.mistakes, 'mistakes', true)}</div></div>
-    <div class="f"><span class="muted" style="font-size:12px">Tagi</span><div class="list-edit" data-tags>${(o.tags || []).map((x) => `<span class="chip on" data-tag="${esc(x)}">#${esc(x)} <span class="x">×</span></span>`).join('')}<input type="text" data-taginput placeholder="+ tag (Enter)" style="width:130px;padding:3px 8px;border-radius:20px"></div></div>
-    ${compact ? '' : `<div class="grid g2">
-      <label class="f">Zgodnie z planem?<select data-f="followedPlan"><option value="">—</option><option value="yes" ${o.followedPlan === 'yes' ? 'selected' : ''}>Tak</option><option value="partial" ${o.followedPlan === 'partial' ? 'selected' : ''}>Częściowo</option><option value="no" ${o.followedPlan === 'no' ? 'selected' : ''}>Nie</option></select></label>
-      <label class="f">Powód wyjścia<select data-f="exitReason"><option value="">—</option>${['TP', 'SL', 'Ręcznie – plan', 'Ręcznie – emocje', 'Trailing', 'Breakeven', 'Likwidacja'].map((x) => `<option ${o.exitReason === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
-    </div>
-    <label class="f">Lekcja / wnioski<textarea data-f="lesson" rows="3" placeholder="Co zrobię następnym razem inaczej?">${esc(o.lesson || '')}</textarea></label>`}
+    <details class="more"><summary>Więcej: błędy, emocje, tagi${live ? '' : ', wnioski'}</summary>
+      <div class="grid" style="gap:12px;margin-top:10px">
+        <div class="f"><span class="muted" style="font-size:12px">Błędy</span><div class="list-edit">${chips(s.mistakes || [], o.mistakes, 'mistakes', true)}</div></div>
+        <div class="f"><span class="muted" style="font-size:12px">Emocje</span><div class="list-edit">${chips(s.emotions || [], o.emotions, 'emotions')}</div></div>
+        <div class="f"><span class="muted" style="font-size:12px">Tagi</span><div class="list-edit" data-tags><input type="text" data-taginput placeholder="+ tag (Enter)" style="width:130px;padding:3px 8px;border-radius:20px"></div></div>
+        <label class="f">Ryzyko $ (gdy brak SL – do liczenia R)<input type="number" step="any" data-f="risk" data-num value="${o.risk ?? ''}" placeholder="auto z SL"></label>
+        ${live ? '' : `<label class="f">Wnioski / lekcja<textarea data-f="lesson" rows="2" placeholder="Co następnym razem zrobię inaczej?">${esc(o.lesson || '')}</textarea></label>`}
+      </div>
+    </details>
     <span class="save-ind" data-saveind></span>
   </div>`;
 }
@@ -456,7 +483,7 @@ function bindJournalForm(root, o, saveFn) {
   const flush = debounce(async () => {
     const p = pending; pending = {};
     ind.textContent = 'Zapisywanie…';
-    try { await saveFn(p); ind.textContent = '✓ Zapisano ' + new Date().toLocaleTimeString('pl-PL'); } catch (e) { ind.textContent = '⚠ ' + e.message; }
+    try { await saveFn(p); ind.textContent = '✓ Zapisano'; } catch (e) { ind.textContent = '⚠ ' + e.message; }
   }, 500);
   const queue = (k, v) => { o[k] = v; pending[k] = v; flush(); };
   root.querySelectorAll('[data-f]').forEach((inp) => {
@@ -496,22 +523,33 @@ function bindJournalForm(root, o, saveFn) {
   tagInput.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ',') && tagInput.value.trim()) {
       e.preventDefault();
-      const v = tagInput.value.trim().replace(/^#/, '');
-      o.tags = [...new Set([...(o.tags || []), v])];
+      o.tags = [...new Set([...(o.tags || []), tagInput.value.trim().replace(/^#/, '')])];
       tagInput.value = '';
       queue('tags', o.tags); redrawTags();
     }
   });
+  // zmiana poziomu z wykresu (przeciąganie linii)
+  return {
+    setLevel(field, value, preview) {
+      const inp = root.querySelector(`[data-f="${field}"]`);
+      o[field] = value;
+      if (inp) inp.value = value ?? '';
+      if (!preview) queue(field, value);
+    },
+  };
 }
 
 // ====================== screenshots (shared) ======================
 function shotsHTML() {
   return `<div class="shots" data-shots></div>
-    <div class="drop" data-drop style="margin-top:10px">📷 Przeciągnij zdjęcie, <b>wklej Ctrl+V</b> albo kliknij, aby wybrać<input type="file" accept="image/*" multiple hidden data-file></div>
-    <div class="row" style="margin-top:8px"><input type="text" data-url placeholder="Link do snapshotu TradingView (tradingview.com/x/…) lub obrazka" style="flex:1"><button class="btn sm" data-urlbtn>Dodaj link</button></div>`;
+    <div class="drop" data-drop style="margin-top:10px">📷 <b>Ctrl+V</b> wkleja screena · przeciągnij lub kliknij<input type="file" accept="image/*" multiple hidden data-file></div>
+    <div class="row" style="margin-top:8px"><input type="text" data-url placeholder="Link ze snapshotu TradingView (tradingview.com/x/…)" style="flex:1"><button class="btn sm" data-urlbtn>Dodaj link</button></div>`;
 }
+let activeShots = null;
 function bindShots(root, o, type, id) {
   const box = root.querySelector('[data-shots]');
+  activeShots = root;
+  root.addEventListener('pointerdown', () => { activeShots = root; });
   const draw = () => {
     box.innerHTML = (o.screenshots || []).map((s, i) => `<div class="shot"><img src="${esc(s.url)}" data-i="${i}" loading="lazy">${s.caption ? `<div class="cap">${esc(s.caption)}</div>` : ''}<button class="del" data-del="${s.id}" title="Usuń">✕</button></div>`).join('');
     box.querySelectorAll('img').forEach((img) => img.onclick = () => lightbox(o.screenshots, Number(img.dataset.i)));
@@ -539,6 +577,7 @@ function bindShots(root, o, type, id) {
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files); };
   const onPaste = (e) => {
     if (!root.isConnected) return document.removeEventListener('paste', onPaste);
+    if (activeShots !== root) return;
     const files = [...(e.clipboardData?.files || [])];
     if (files.length) { e.preventDefault(); upload(files); }
     else {
@@ -570,198 +609,47 @@ function lightbox(list, i) {
   document.body.appendChild(lb);
 }
 
-// ====================== trade drawer ======================
-let drawerState = null;
-function closeDrawer() {
-  if (!drawerState) return;
-  drawerState.cleanup.forEach((f) => f());
-  drawerState.el.remove();
-  document.removeEventListener('keydown', drawerState.key);
-  drawerState = null;
-  rerender();
-}
-
-async function openTrade(id, navList) {
-  if (drawerState) { drawerState.cleanup.forEach((f) => f()); drawerState.el.remove(); document.removeEventListener('keydown', drawerState.key); drawerState = null; }
-  const t = S.trades.find((x) => x.id === id);
-  if (!t) return;
-  navList = navList || S.trades.slice().sort((a, b) => b.closedAt - a.closedAt).map((x) => x.id);
-  const pos = navList.indexOf(id);
-  const ov = document.createElement('div');
-  ov.className = 'overlay';
-  const r = rOf(t);
-  const roe = t.entryValue && t.leverage ? (t.pnl / (t.entryValue / t.leverage)) * 100 : null;
-  const pricePct = t.entryPrice ? ((t.exitPrice - t.entryPrice) / t.entryPrice) * 100 * (t.side === 'Short' ? -1 : 1) : null;
-  ov.innerHTML = `<div class="drawer">
-    <div class="dh">
-      <button class="btn ghost" data-close title="Zamknij (Esc)">✕</button>
-      <span class="title">${esc(t.symbol)}</span><span class="pill ${String(t.side).toLowerCase()}">${t.side}</span>
-      ${t.leverage ? `<span class="pill tag">${fmtNum(t.leverage, 0)}x</span>` : ''}
-      <span class="num ${cls(t.pnl)}" style="font-size:20px;font-weight:700">${fmtMoney(t.pnl)} <span style="font-size:13px">${S.settings.currency || ''}</span></span>
-      ${r !== null ? `<span class="num ${cls(r)}" style="font-weight:650">${fmtNum(r)}R</span>` : ''}
-      <span class="spacer" style="flex:1"></span>
-      <button class="btn ghost" data-fav title="Ulubiony">${t.favorite ? '★' : '☆'}</button>
-      <button class="btn ghost" data-prev ${pos <= 0 ? 'disabled' : ''} title="Poprzedni (←)">‹</button>
-      <span class="muted" style="font-size:12px">${pos + 1}/${navList.length}</span>
-      <button class="btn ghost" data-next ${pos >= navList.length - 1 ? 'disabled' : ''} title="Następny (→)">›</button>
-      <button class="btn ghost danger" data-delete title="Usuń trejd">🗑</button>
+// ====================== trade panel (rozwinięty wiersz) ======================
+function renderTradePanel(el, t, row) {
+  el.innerHTML = `<div class="tp-head">
+      <span class="num">${fmtPrice(t.entryPrice)} → ${fmtPrice(t.exitPrice)}</span>
+      <span class="muted">${fmtQty(t.qty)}${t.leverage ? ' · ' + fmtNum(t.leverage, 0) + 'x' : ''}${t.openedAt ? ' · ' + fmtDur(t.closedAt - t.openedAt) : ''}${t.fees ? ' · opłaty ' + fmtMoney(-Math.abs(t.fees)) : ''}</span>
+      <span style="flex:1"></span>
+      ${t.source === 'manual' ? '<button class="btn sm ghost" data-edit>✎ Edytuj</button>' : ''}
+      <button class="btn sm ghost" data-fav title="Ulubiony">${t.favorite ? '★' : '☆'}</button>
+      <button class="btn sm ghost danger" data-del title="Usuń trejd">🗑</button>
     </div>
-    <div class="db">
-      <div class="grid" style="gap:16px;align-content:start">
-        <div class="card" style="padding:12px">
-          <div class="row" style="margin-bottom:8px">
-            <div class="seg" data-ivs></div>
-            <span class="muted" style="font-size:12px" data-chartinfo></span>
-            <button class="btn sm" data-snap style="margin-left:auto" title="Zapisz aktualny widok wykresu jako zdjęcie do trejdu">📸 Zapisz wykres jako zdjęcie</button>
-          </div>
-          <div class="chart-box" style="height:420px" data-chart></div>
-        </div>
-        <div class="card">
-          <div class="stats-list">
-            <div><div class="l">Wejście</div><div class="v">${fmtPrice(t.entryPrice)}</div></div>
-            <div><div class="l">Wyjście</div><div class="v">${fmtPrice(t.exitPrice)}</div></div>
-            <div><div class="l">Ruch ceny</div><div class="v ${cls(pricePct)}">${fmtPct(pricePct, 2)}</div></div>
-            <div><div class="l">Ilość</div><div class="v">${fmtQty(t.qty)}</div></div>
-            <div><div class="l">Wartość pozycji</div><div class="v">${t.entryValue ? fmtMoney(t.entryValue, false) : '—'}</div></div>
-            <div><div class="l">ROE</div><div class="v ${cls(roe)}">${fmtPct(roe)}</div></div>
-            <div><div class="l">Otwarcie</div><div class="v" style="font-size:12px">${fmtDate(t.openedAt)}</div></div>
-            <div><div class="l">Zamknięcie</div><div class="v" style="font-size:12px">${fmtDate(t.closedAt)}</div></div>
-            <div><div class="l">Czas trwania</div><div class="v">${t.openedAt ? fmtDur(t.closedAt - t.openedAt) : '—'}</div></div>
-            <div><div class="l">Opłaty</div><div class="v neg">${t.fees ? fmtMoney(-Math.abs(t.fees)) : '—'}</div></div>
-            <div><div class="l">Funding</div><div class="v ${cls(-t.funding)}">${t.funding ? fmtMoney(-t.funding) : '—'}</div></div>
-            <div><div class="l">Ryzyko</div><div class="v">${riskOf(t) ? fmtMoney(riskOf(t), false) : '—'}</div></div>
-            <div><div class="l">MFE (max zysk)</div><div class="v pos" data-mfe>${t.mfe !== undefined ? fmtMoney(t.mfe) : '…'}</div></div>
-            <div><div class="l">MAE (max obsunięcie)</div><div class="v neg" data-mae>${t.mae !== undefined ? fmtMoney(t.mae) : '…'}</div></div>
-            <div><div class="l">Efektywność wyjścia</div><div class="v" data-eff>—</div></div>
-          </div>
-          ${t.source === 'manual' ? '<div style="margin-top:12px"><button class="btn sm" data-editmanual>✎ Edytuj dane trejdu</button></div>' : ''}
-          ${!t.openedAt && t.source === 'bybit' ? `<div class="hint" style="margin-top:12px">Brak czasu otwarcia (pozycja otwarta przed zakresem historii). Ustaw ręcznie: <input type="datetime-local" data-openedat style="width:auto"></div>` : ''}
-        </div>
-        ${t.fills?.length > 1 ? `<div class="card"><h3>Częściowe zamknięcia (${t.fills.length})</h3><table class="tbl"><thead><tr><th>Czas</th><th class="r">Ilość</th><th class="r">Cena wyjścia</th><th class="r">PnL</th><th>Typ</th></tr></thead><tbody>
-          ${t.fills.map((f) => `<tr><td class="muted">${fmtDate(f.time)}</td><td class="r num">${fmtQty(f.qty)}</td><td class="r num">${fmtPrice(f.exitPrice)}</td><td class="r num ${cls(f.pnl)}">${fmtMoney(f.pnl)}</td><td class="muted">${esc(f.orderType || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
-        <div class="card"><h3>Zdjęcia wykresu <span class="right muted" style="font-size:12px">Ctrl+V wkleja screena</span></h3>${shotsHTML()}</div>
-      </div>
-      <div class="card" style="align-self:start;position:sticky;top:76px"><h3>Dziennik</h3><div data-jform>${journalFormHTML(t)}</div></div>
-    </div>
-  </div>`;
-  document.body.appendChild(ov);
-  const cleanup = [];
-  const key = (e) => {
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) { if (e.key === 'Escape') document.activeElement.blur(); return; }
-    if (e.key === 'Escape') closeDrawer();
-    if (e.key === 'ArrowLeft' && pos > 0) openTrade(navList[pos - 1], navList);
-    if (e.key === 'ArrowRight' && pos < navList.length - 1) openTrade(navList[pos + 1], navList);
+    <div data-chart></div>
+    <div class="tp-body">
+      <div data-jform>${journalFormHTML(t)}</div>
+      <div><div class="tp-label">Zdjęcia</div>${shotsHTML()}</div>
+    </div>`;
+  const save = (patch) => api('/api/trades/' + t.id, { method: 'PUT', body: patch });
+  const updateRow = () => {
+    if (!row?.isConnected) return;
+    row.children[3].innerHTML = tradeR(t);
+    row.querySelector('.icons').innerHTML = `<span class="${t.notes ? 'on' : ''}">${ICON.note}</span><span class="${t.screenshots?.length || t.drawings?.length ? 'on' : ''}">${ICON.img}</span>`;
   };
-  document.addEventListener('keydown', key);
-  drawerState = { el: ov, key, cleanup };
-  ov.onclick = (e) => { if (e.target === ov) closeDrawer(); };
-  $('[data-close]', ov).onclick = closeDrawer;
-  $('[data-prev]', ov).onclick = () => openTrade(navList[pos - 1], navList);
-  $('[data-next]', ov).onclick = () => openTrade(navList[pos + 1], navList);
-  $('[data-fav]', ov).onclick = async (e) => { t.favorite = !t.favorite; e.target.textContent = t.favorite ? '★' : '☆'; await api('/api/trades/' + t.id, { method: 'PUT', body: { favorite: t.favorite } }); };
-  $('[data-delete]', ov).onclick = async () => {
+  const form = bindJournalForm($('[data-jform]', el), t, async (patch) => { await save(patch); updateRow(); });
+  const shots = bindShots(el, t, 'trade', t.id);
+  const chart = TradeChart($('[data-chart]', el), t, {
+    mode: 'trade', category: t.category, symbol: t.symbol,
+    levels: () => ({ entry: t.entryPrice, sl: t.stopLoss, tp: t.takeProfit, inv: t.invalidation }),
+    onLevel: (f, v, preview) => form.setLevel(f, v, preview),
+    onDrawings: async (d) => { await save({ drawings: d }); updateRow(); },
+    onSnapshot: (file) => shots.upload([file], 'auto'),
+    title: () => `${t.symbol} ${t.side}  ${fmtMoney(t.pnl)}${rOf(t) !== null ? '  ' + fmtNum(rOf(t), 1) + 'R' : ''}  ·  ${fmtDate(t.closedAt)}`,
+  });
+  $('[data-fav]', el).onclick = async (e) => { t.favorite = !t.favorite; e.target.textContent = t.favorite ? '★' : '☆'; await save({ favorite: t.favorite }); };
+  $('[data-del]', el).onclick = async () => {
     if (!confirm(`Usunąć trejd ${t.symbol} ${fmtMoney(t.pnl)}? Tej operacji nie można cofnąć.`)) return;
     await api('/api/trades/' + t.id, { method: 'DELETE' });
     S.trades = S.trades.filter((x) => x.id !== t.id);
-    closeDrawer();
+    expandedId = null;
+    route();
   };
-  const em = $('[data-editmanual]', ov); if (em) em.onclick = () => manualTradeModal(t);
-  const oa = $('[data-openedat]', ov); if (oa) oa.onchange = async () => { t.openedAt = fromLocalInput(oa.value); await api('/api/trades/' + t.id, { method: 'PUT', body: { openedAt: t.openedAt } }); openTrade(t.id, navList); };
-
-  const jf = $('[data-jform]', ov);
-  bindJournalForm(jf, t, (patch) => api('/api/trades/' + t.id, { method: 'PUT', body: patch }));
-  const shots = bindShots(ov, t, 'trade', t.id);
-  cleanup.push(() => ov._cleanupPaste && ov._cleanupPaste());
-
-  // wykres świecowy trejdu
-  const chartEl = $('[data-chart]', ov);
-  const chart = LC.createChart(chartEl, chartOpts(chartEl, { localization: { locale: 'pl-PL', priceFormatter: (p) => fmtPrice(p) }, rightPriceScale: { borderColor: cssVar('--line'), scaleMargins: { top: 0.08, bottom: 0.2 } } }));
-  const ro = new ResizeObserver(() => chart.applyOptions({ width: chartEl.clientWidth }));
-  ro.observe(chartEl);
-  cleanup.push(() => { ro.disconnect(); chart.remove(); });
-  const candles = chart.addCandlestickSeries({ upColor: cssVar('--green'), downColor: cssVar('--red'), borderVisible: false, wickUpColor: cssVar('--green'), wickDownColor: cssVar('--red') });
-  const vol = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol', color: 'rgba(138,147,168,.25)' });
-  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } });
-
-  const IVS = [['1', '1m'], ['5', '5m'], ['15', '15m'], ['60', '1h'], ['240', '4h'], ['D', '1D']];
-  const ivMin = (iv) => (iv === 'D' ? 1440 : Number(iv));
-  const opened = t.openedAt || t.closedAt - 4 * 3600e3;
-  const dur = Math.max(t.closedAt - opened, 5 * 60e3);
-  const auto = ['1', '3', '5', '15', '30', '60', '120', '240', 'D'].find((iv) => dur / (ivMin(iv) * 60e3) <= 120) || 'D';
-  let iv = store.get('chartIv_' + t.id, auto);
-  const ivBox = $('[data-ivs]', ov);
-  const drawIvs = () => { ivBox.innerHTML = [...IVS.filter(([k]) => k !== auto), [auto, (IVS.find(([k]) => k === auto) || [0, auto + 'm'])[1] + ' auto']].sort((a, b) => ivMin(a[0]) - ivMin(b[0])).map(([k, l]) => `<button data-k="${k}" class="${iv === k ? 'on' : ''}">${l}</button>`).join(''); };
-  drawIvs();
-  ivBox.onclick = (e) => { if (e.target.dataset.k) { iv = e.target.dataset.k; store.set('chartIv_' + t.id, iv); drawIvs(); loadKlines(); } };
-
-  async function loadKlines() {
-    const m = ivMin(iv) * 60e3;
-    const pad = Math.max(dur * 1.2, 60 * m);
-    const start = Math.floor(opened - pad);
-    const end = Math.min(Date.now(), Math.ceil(t.closedAt + Math.max(dur * 0.8, 40 * m)));
-    const startCapped = Math.max(start, end - 990 * m);
-    $('[data-chartinfo]', ov).textContent = 'Ładowanie świec…';
-    try {
-      const data = await api(`/api/kline?category=${t.category || 'linear'}&symbol=${encodeURIComponent(t.symbol)}&interval=${iv}&start=${startCapped}&end=${end}`);
-      if (!data.length) throw new Error('brak danych');
-      const shifted = data.map((k) => ({ ...k, time: k.time - new Date(k.time * 1000).getTimezoneOffset() * 60 }));
-      candles.setData(shifted);
-      vol.setData(shifted.map((k) => ({ time: k.time, value: k.volume, color: k.close >= k.open ? 'rgba(34,197,94,.25)' : 'rgba(244,63,94,.25)' })));
-      const snap = (ms) => { const s = localSec(ms); let best = shifted[0].time; for (const k of shifted) if (k.time <= s) best = k.time; return best; };
-      const markers = [];
-      const isLong = t.side === 'Long';
-      if (t.openedAt) markers.push({ time: snap(t.openedAt), position: isLong ? 'belowBar' : 'aboveBar', color: cssVar('--blue') || '#3b82f6', shape: isLong ? 'arrowUp' : 'arrowDown', text: `${isLong ? 'BUY' : 'SELL'} ${fmtPrice(t.entryPrice)}` });
-      const fills = t.fills?.length ? t.fills : [{ time: t.closedAt, exitPrice: t.exitPrice, pnl: t.pnl }];
-      for (const f of fills) markers.push({ time: snap(f.time), position: isLong ? 'aboveBar' : 'belowBar', color: f.pnl >= 0 ? cssVar('--green') : cssVar('--red'), shape: isLong ? 'arrowDown' : 'arrowUp', text: `EXIT ${fmtPrice(f.exitPrice)}` });
-      markers.sort((a, b) => a.time - b.time);
-      candles.setMarkers(markers);
-      (candles._lines || []).forEach((l) => candles.removePriceLine(l));
-      candles._lines = [];
-      const addLine = (price, color, title, style = 2) => price && candles._lines.push(candles.createPriceLine({ price: Number(price), color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
-      addLine(t.entryPrice, '#3b82f6', 'Entry');
-      addLine(t.stopLoss, cssVar('--red'), 'SL');
-      addLine(t.takeProfit, cssVar('--green'), 'TP');
-      chart.timeScale().fitContent();
-
-      // MFE / MAE
-      if (t.openedAt && t.entryPrice && t.qty && t.category !== 'inverse') {
-        const a = localSec(t.openedAt), b = localSec(t.closedAt);
-        const inside = shifted.filter((k) => k.time + ivMin(iv) * 60 > a && k.time <= b);
-        if (inside.length) {
-          const hi = Math.max(...inside.map((k) => k.high)), lo = Math.min(...inside.map((k) => k.low));
-          const mfe = (isLong ? hi - t.entryPrice : t.entryPrice - lo) * t.qty;
-          const mae = (isLong ? lo - t.entryPrice : t.entryPrice - hi) * t.qty;
-          $('[data-mfe]', ov).textContent = fmtMoney(mfe);
-          $('[data-mae]', ov).textContent = fmtMoney(mae);
-          const eff = mfe > 0 ? (t.pnl / mfe) * 100 : null;
-          $('[data-eff]', ov).innerHTML = eff === null ? '—' : `<span class="${cls(eff)}">${fmtPct(eff, 0)}</span>`;
-          if (ivMin(iv) <= 15 && (Math.abs((t.mfe ?? 0) - mfe) > 1e-6 || Math.abs((t.mae ?? 0) - mae) > 1e-6)) {
-            t.mfe = +mfe.toFixed(4); t.mae = +mae.toFixed(4);
-            api('/api/trades/' + t.id, { method: 'PUT', body: { mfe: t.mfe, mae: t.mae } }).catch(() => {});
-          }
-        }
-      }
-      $('[data-chartinfo]', ov).textContent = `${t.category || 'linear'} · ${data.length} świec`;
-    } catch (e) {
-      $('[data-chartinfo]', ov).textContent = 'Nie udało się pobrać świec: ' + e.message;
-    }
-  }
-  loadKlines();
-
-  $('[data-snap]', ov).onclick = async () => {
-    const canvas = chart.takeScreenshot();
-    // dorysuj nagłówek z informacją o trejdzie
-    const out = document.createElement('canvas');
-    out.width = canvas.width; out.height = canvas.height + 44;
-    const ctx = out.getContext('2d');
-    ctx.fillStyle = cssVar('--panel') || '#141924'; ctx.fillRect(0, 0, out.width, out.height);
-    ctx.drawImage(canvas, 0, 44);
-    ctx.font = 'bold 20px sans-serif'; ctx.fillStyle = cssVar('--text');
-    ctx.fillText(`${t.symbol} ${t.side}  ${fmtMoney(t.pnl)}${r !== null ? '  ' + fmtNum(r) + 'R' : ''}`, 14, 29);
-    ctx.font = '13px sans-serif'; ctx.fillStyle = cssVar('--muted');
-    ctx.textAlign = 'right'; ctx.fillText(`${fmtDate(t.openedAt)} → ${fmtDate(t.closedAt)}`, out.width - 14, 28);
-    out.toBlob((blob) => shots.upload([new File([blob], `${t.symbol}_${iv}.png`, { type: 'image/png' })], 'auto'), 'image/png');
-  };
+  const ed = $('[data-edit]', el); if (ed) ed.onclick = () => manualTradeModal(t);
+  return () => { chart.destroy(); el._cleanupPaste && el._cleanupPaste(); };
 }
 
 // ====================== manual trade modal ======================
@@ -824,22 +712,22 @@ function manualTradeModal(existing) {
 }
 
 // ====================== live positions ======================
+const openPos = new Set(store.get('openPos', []));
+let liveBuilt = '';
+const lastUpnl = {};
+const liveCharts = {};
+function destroyLiveCharts() { for (const k of Object.keys(liveCharts)) { liveCharts[k](); delete liveCharts[k]; } }
 function renderLive(el) {
-  el.innerHTML = `<div class="row" style="margin-bottom:14px">
-      <span class="status-dot" id="liveConn"></span>
-      <span class="muted" id="liveErr" style="font-size:12px"></span>
+  el.innerHTML = `<div class="row" style="margin-bottom:12px">
+      <span class="status-dot" id="liveConn"></span><span class="muted" id="liveErr" style="font-size:12px"></span>
       <button class="btn sm" id="liveRefresh" style="margin-left:auto">↻ Odśwież</button>
     </div>
-    <div class="kpis" id="liveWallet"></div>
-    <div class="positions" id="livePos"></div>
-    <div class="card" style="margin-top:16px"><h3>Ostatnie egzekucje (sesja)</h3><div id="liveExec" class="muted" style="font-size:13px">Brak w tej sesji</div></div>`;
-  $('#liveRefresh').onclick = async () => { try { const r = await api('/api/live/refresh', { method: 'POST' }); S.positions = r.positions; S.wallet = r.wallet; liveUpdate(); toast('Odświeżono', '', 'ok', 1500); } catch (e) { toast('Błąd', e.message, 'err'); } };
+    <div class="live-list" id="livePos"></div>`;
+  $('#liveRefresh').onclick = async () => { try { const r = await api('/api/live/refresh', { method: 'POST' }); S.positions = r.positions; S.wallet = r.wallet; liveUpdate(); } catch (e) { toast('Błąd', e.message, 'err'); } };
   liveBuilt = '';
+  viewCleanup.push(() => { destroyLiveCharts(); liveBuilt = ''; });
   liveUpdate();
-  drawExecLog();
 }
-let liveBuilt = '';
-let lastUpnl = {};
 function liveUpdate() {
   updateTopbar();
   const box = $('#livePos');
@@ -847,53 +735,19 @@ function liveUpdate() {
   const c = S.conn;
   const ce = $('#liveConn');
   ce.className = 'status-dot ' + (c.private === 'live' ? 'live' : c.private === 'error' ? 'err' : c.private === 'off' ? '' : 'warn');
-  ce.textContent = c.private === 'live' ? 'Połączono z Bybit (WebSocket live)' : c.private === 'off' ? 'Live tracking wyłączony' : c.private === 'error' ? 'Błąd połączenia' : 'Łączenie…';
+  ce.textContent = c.private === 'live' ? 'Połączono z Bybit na żywo' : c.private === 'off' ? 'Śledzenie wyłączone' : c.private === 'error' ? 'Błąd połączenia' : 'Łączenie…';
   $('#liveErr').textContent = c.error || '';
-  const w = S.wallet;
-  $('#liveWallet').innerHTML = w ? kpi('Equity', fmtMoney(w.totalEquity, false), w.accountType) + kpi('Saldo portfela', fmtMoney(w.walletBalance, false)) + kpi('Dostępne', fmtMoney(w.availableBalance, false)) +
-    kpi('Niezrealizowany PnL', fmtMoney(S.positions.reduce((s, p) => s + p.unrealisedPnl, 0)), `${S.positions.length} pozycji`, cls(S.positions.reduce((s, p) => s + p.unrealisedPnl, 0))) +
-    kpi('Margin w użyciu', fmtMoney(w.initialMargin, false), w.totalEquity ? fmtPct((w.initialMargin / w.totalEquity) * 100) + ' equity' : '') : '';
-
-  const keys = S.positions.map((p) => p.key).sort().join(',');
   if (!S.positions.length) {
-    box.innerHTML = `<div class="card empty" style="grid-column:1/-1"><div class="big">🎯</div>${S.settings.hasKeys ? 'Brak otwartych pozycji. Gdy otworzysz pozycję na Bybit, pojawi się tu automatycznie — możesz od razu zapisać plan, SL i screeny. Po zamknięciu wszystko przejdzie do dziennika.' : 'Podłącz klucz API w <a href="#/settings">Ustawieniach</a>, aby śledzić pozycje na żywo.'}</div>`;
+    destroyLiveCharts();
+    box.innerHTML = `<div class="card empty"><div class="big">🎯</div>${S.settings.hasKeys ? 'Brak otwartych pozycji.<br>Gdy otworzysz pozycję na Bybit, pojawi się tutaj – rozwiń ją, zaznacz SL/TP/inwalidację na wykresie i zapisz plan. Po zamknięciu wszystko trafi do dziennika.' : 'Podłącz klucz API w <a href="#/settings">Ustawieniach</a>.'}</div>`;
     liveBuilt = '';
     return;
   }
+  const keys = S.positions.map((p) => p.key).sort().join(',');
   if (keys !== liveBuilt) {
-    box.querySelectorAll('.pos-card').forEach((c) => c._cleanupPaste && c._cleanupPaste());
+    destroyLiveCharts();
     box.innerHTML = '';
-    for (const p of S.positions) {
-      const d = S.drafts[p.key] || { key: p.key, screenshots: [], tags: [], mistakes: [], emotions: [] };
-      S.drafts[p.key] = d;
-      const card = document.createElement('div');
-      card.className = 'pos-card'; card.dataset.key = p.key;
-      card.innerHTML = `<div class="head">
-          <div><div class="sym">${esc(p.symbol)} <span class="pill ${p.side.toLowerCase()}">${p.side} ${fmtNum(p.leverage, 0)}x</span></div><div class="muted" style="font-size:12px">otwarta ${d.openedAt ? ago(d.openedAt) : ''}</div></div>
-          <div class="upnl"><div class="v" data-u></div><div class="muted" style="font-size:12px" data-roe></div></div>
-        </div>
-        <div class="metrics">
-          <div><div class="l">Wielkość</div><div class="v" data-m="size"></div></div>
-          <div><div class="l">Wejście</div><div class="v" data-m="entry"></div></div>
-          <div><div class="l">Mark</div><div class="v" data-m="mark"></div></div>
-          <div><div class="l">Likwidacja</div><div class="v neg" data-m="liq"></div></div>
-          <div><div class="l">Wartość</div><div class="v" data-m="value"></div></div>
-          <div><div class="l">Stop loss</div><div class="v" data-m="sl"></div></div>
-          <div><div class="l">Take profit</div><div class="v" data-m="tp"></div></div>
-          <div><div class="l">Ryzyko → R</div><div class="v" data-m="r"></div></div>
-        </div>
-        <div class="body">
-          <div class="riskbar" data-bar title="SL ← cena → TP"></div>
-          <div class="muted" style="font-size:12px" data-peak></div>
-          <details open><summary style="cursor:pointer;font-weight:600;margin-bottom:10px">📝 Plan i notatki (przejdą do dziennika po zamknięciu)</summary>
-            <div data-jform>${journalFormHTML(d, true)}</div>
-            <div style="margin-top:12px">${shotsHTML()}</div>
-          </details>
-        </div>`;
-      box.appendChild(card);
-      bindJournalForm(card.querySelector('[data-jform]'), d, (patch) => api('/api/drafts/' + encodeURIComponent(p.key), { method: 'PUT', body: patch }));
-      bindShots(card, d, 'draft', p.key);
-    }
+    for (const p of S.positions) buildPosCard(box, p);
     liveBuilt = keys;
   }
   for (const p of S.positions) {
@@ -902,42 +756,58 @@ function liveUpdate() {
     const d = S.drafts[p.key] || {};
     const u = card.querySelector('[data-u]');
     u.textContent = fmtMoney(p.unrealisedPnl);
-    u.className = 'v ' + cls(p.unrealisedPnl);
+    u.className = 'num pnl ' + cls(p.unrealisedPnl);
     const prev = lastUpnl[p.key];
     if (prev !== undefined && prev !== p.unrealisedPnl) { u.classList.remove('flash-up', 'flash-down'); void u.offsetWidth; u.classList.add(p.unrealisedPnl > prev ? 'flash-up' : 'flash-down'); }
     lastUpnl[p.key] = p.unrealisedPnl;
     const margin = p.positionIM || (p.leverage ? (p.entryPrice * p.size) / p.leverage : 0);
-    card.querySelector('[data-roe]').textContent = margin ? 'ROE ' + fmtPct((p.unrealisedPnl / margin) * 100, 2) : '';
-    const set = (k, v) => { const e = card.querySelector(`[data-m="${k}"]`); if (e) e.innerHTML = v; };
-    set('size', fmtQty(p.size));
-    set('entry', fmtPrice(p.entryPrice));
-    set('mark', fmtPrice(p.markPrice));
-    set('liq', p.liqPrice ? fmtPrice(p.liqPrice) : '—');
-    set('value', fmtMoney(p.positionValue, false));
-    const sl = p.stopLoss || d.stopLoss, tp = p.takeProfit || d.takeProfit;
-    const dist = (x) => p.markPrice ? ` <span class="dim" style="font-size:11px">${fmtPct(((x - p.markPrice) / p.markPrice) * 100, 2)}</span>` : '';
-    set('sl', sl ? fmtPrice(sl) + dist(sl) : '<span class="neg">brak!</span>');
-    set('tp', tp ? fmtPrice(tp) + dist(tp) : '—');
+    const sl = d.stopLoss || p.stopLoss, tp = d.takeProfit || p.takeProfit;
     const risk = d.risk || (sl ? Math.abs(p.entryPrice - sl) * p.size : null);
-    set('r', risk ? `${fmtMoney(risk, false)} → <span class="${cls(p.unrealisedPnl)}">${fmtNum(p.unrealisedPnl / risk)}R</span>` : '—');
-    // pasek SL – cena – TP
-    const bar = card.querySelector('[data-bar]');
-    if (sl && tp && p.markPrice) {
-      const lo = Math.min(sl, tp), hi = Math.max(sl, tp);
-      const pct = (x) => Math.max(0, Math.min(100, ((x - lo) / (hi - lo)) * 100));
-      const e = pct(p.entryPrice), m = pct(p.markPrice);
-      const slLeft = sl < tp;
-      bar.innerHTML = `<i style="left:${slLeft ? 0 : e}%;width:${slLeft ? e : 100 - e}%;background:var(--red-bg)"></i><i style="left:${slLeft ? e : 0}%;width:${slLeft ? 100 - e : e}%;background:var(--green-bg)"></i>
-        <i style="left:calc(${e}% - 1px);width:2px;background:#3b82f6"></i><i style="left:calc(${m}% - 2px);width:4px;border-radius:2px;background:var(--text)"></i>`;
-      bar.classList.remove('hidden');
-    } else bar.classList.add('hidden');
-    card.querySelector('[data-peak]').textContent = d.maxUpnl !== undefined ? `Szczyt uPnL: ${fmtMoney(d.maxUpnl)} · dołek: ${fmtMoney(d.minUpnl)}` : '';
+    card.querySelector('[data-roe]').textContent = [margin ? fmtPct((p.unrealisedPnl / margin) * 100, 1) : '', risk ? fmtNum(p.unrealisedPnl / risk, 1) + 'R' : ''].filter(Boolean).join(' · ');
+    card.querySelector('[data-mid]').innerHTML = `${fmtPrice(p.entryPrice)} → <b>${fmtPrice(p.markPrice)}</b>` +
+      `<span class="hide-sm"> · SL ${sl ? fmtPrice(sl) : '<span class="neg">brak</span>'}${tp ? ' · TP ' + fmtPrice(tp) : ''}</span>`;
   }
 }
-const execLog = [];
-function drawExecLog() {
-  const el = $('#liveExec'); if (!el || !execLog.length) return;
-  el.innerHTML = `<table class="tbl"><tbody>${execLog.slice(0, 15).map((e) => `<tr><td class="muted">${new Date(e.time).toLocaleTimeString('pl-PL')}</td><td class="sym">${esc(e.symbol)}</td><td><span class="pill ${e.side === 'Buy' ? 'long' : 'short'}">${e.side}</span></td><td class="r num">${fmtQty(e.qty)}</td><td class="r num">@ ${fmtPrice(e.price)}</td><td class="muted">${esc(e.type)}${e.closedSize ? ' · zamyka' : ''}</td></tr>`).join('')}</tbody></table>`;
+function buildPosCard(box, p) {
+  const d = S.drafts[p.key] || (S.drafts[p.key] = { key: p.key, screenshots: [], tags: [], mistakes: [], emotions: [], drawings: [] });
+  const card = document.createElement('div');
+  card.className = 'pos-card'; card.dataset.key = p.key;
+  card.innerHTML = `<div class="pos-row" data-toggle>
+      <div><span class="sym">${esc(p.symbol)}</span> <span class="pill ${p.side.toLowerCase()}">${p.side} ${fmtNum(p.leverage, 0)}x</span></div>
+      <div class="muted num pos-mid" data-mid></div>
+      <div class="pos-pnl"><span data-u></span><span class="muted" data-roe></span></div>
+      <span class="chev">▾</span>
+    </div>
+    <div class="pos-exp hidden" data-exp></div>`;
+  box.appendChild(card);
+  const exp = card.querySelector('[data-exp]');
+  const open = () => {
+    card.classList.add('open'); exp.classList.remove('hidden');
+    exp.innerHTML = `<div data-chart></div><div class="tp-body"><div data-jform>${journalFormHTML(d, true)}</div><div><div class="tp-label">Zdjęcia</div>${shotsHTML()}</div></div>`;
+    const cur = () => S.positions.find((x) => x.key === p.key) || p;
+    const save = (patch) => api('/api/drafts/' + encodeURIComponent(p.key), { method: 'PUT', body: patch });
+    const form = bindJournalForm(exp.querySelector('[data-jform]'), d, save);
+    const shots = bindShots(exp, d, 'draft', p.key);
+    const chart = TradeChart(exp.querySelector('[data-chart]'), d, {
+      mode: 'live', category: p.category, symbol: p.symbol,
+      levels: () => { const c = cur(); return { entry: c.entryPrice, sl: d.stopLoss, slAuto: c.stopLoss, tp: d.takeProfit, tpAuto: c.takeProfit, inv: d.invalidation }; },
+      onLevel: (f, v, preview) => form.setLevel(f, v, preview),
+      onDrawings: (list) => save({ drawings: list }),
+      onSnapshot: (file) => shots.upload([file], 'auto'),
+      title: () => `${p.symbol} ${p.side} · plan · ${fmtDate(Date.now())}`,
+    });
+    liveCharts[p.key] = () => { chart.destroy(); exp._cleanupPaste && exp._cleanupPaste(); };
+  };
+  const close = () => {
+    card.classList.remove('open'); exp.classList.add('hidden');
+    if (liveCharts[p.key]) { liveCharts[p.key](); delete liveCharts[p.key]; }
+    exp.innerHTML = '';
+  };
+  card.querySelector('[data-toggle]').onclick = () => {
+    if (card.classList.contains('open')) { close(); openPos.delete(p.key); } else { open(); openPos.add(p.key); }
+    store.set('openPos', [...openPos]);
+  };
+  if (openPos.has(p.key) || S.positions.length === 1) open();
 }
 
 // ====================== calendar ======================
@@ -1261,8 +1131,6 @@ function connectStream() {
       case 'wallet': S.wallet = m.data; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
       case 'conn': S.conn = m.data; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
       case 'execution':
-        execLog.unshift(...m.data.reverse());
-        drawExecLog();
         for (const e of m.data) if (e.type === 'Trade') toast(`${e.side === 'Buy' ? '🟢' : '🔴'} ${e.symbol} ${e.side}`, `${fmtQty(e.qty)} @ ${fmtPrice(e.price)}`, '', 3500);
         break;
       case 'positionClosed': {
@@ -1280,7 +1148,7 @@ function connectStream() {
           else if (m.data.imported) {
             toast(`Zaimportowano ${m.data.imported} trejd${m.data.imported === 1 ? '' : 'ów'}`, '', 'ok', 6000, { label: 'Opisz najnowszy →', fn: () => { const t = S.trades.slice().sort((a, b) => b.closedAt - a.closedAt)[0]; t && openTrade(t.id); } });
           }
-          loadTrades();
+          if (m.data.imported) loadTrades(); else updateTopbar();
         }
         syncWasRunning = m.data.running;
         break;

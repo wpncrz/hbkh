@@ -253,12 +253,14 @@ const Backend = (() => {
     if (ff) t.fees = +ff.toFixed(8);
     if (t.fills.some((f) => f.execType === 'BustTrade')) t.liquidated = true;
   }
-  const emptyJournal = () => ({ notes: '', setup: '', tags: [], mistakes: [], emotions: [], rating: 0, stopLoss: null, takeProfit: null, risk: null, screenshots: [], timeframe: '', followedPlan: null });
+  const emptyJournal = () => ({ notes: '', setup: '', tags: [], mistakes: [], emotions: [], rating: 0, stopLoss: null, takeProfit: null, risk: null, screenshots: [], timeframe: '', followedPlan: null, invalidation: null, drawings: [] });
   function applyDraft(t, d) {
-    for (const f of ['notes', 'setup', 'rating', 'stopLoss', 'takeProfit', 'risk', 'timeframe', 'followedPlan', 'lesson', 'exitReason']) {
+    for (const f of ['notes', 'setup', 'rating', 'stopLoss', 'takeProfit', 'risk', 'timeframe', 'followedPlan', 'lesson', 'exitReason', 'invalidation']) {
       if (d[f] !== undefined && d[f] !== null && d[f] !== '' && d[f] !== 0) t[f] = d[f];
     }
     for (const f of ['tags', 'mistakes', 'emotions']) if (d[f]?.length) t[f] = [...new Set([...(t[f] || []), ...d[f]])];
+    const dids = new Set((t.drawings || []).map((x) => x.id));
+    t.drawings = [...(t.drawings || []), ...(d.drawings || []).filter((x) => !dids.has(x.id))];
     const ids = new Set((t.screenshots || []).map((s) => s.id));
     t.screenshots = [...(t.screenshots || []), ...(d.screenshots || []).filter((s) => !ids.has(s.id))];
     if (!t.stopLoss && (d.initialStopLoss || d.autoStopLoss)) t.stopLoss = d.initialStopLoss || d.autoStopLoss;
@@ -550,7 +552,7 @@ const Backend = (() => {
   }
 
   // ---------------- API router (te same ścieżki co wcześniej na serwerze) ----------------
-  const EDITABLE = ['notes', 'setup', 'tags', 'mistakes', 'emotions', 'rating', 'stopLoss', 'takeProfit', 'risk', 'timeframe', 'followedPlan', 'mfe', 'mae', 'favorite', 'lesson', 'exitReason'];
+  const EDITABLE = ['notes', 'setup', 'tags', 'mistakes', 'emotions', 'rating', 'stopLoss', 'takeProfit', 'risk', 'timeframe', 'followedPlan', 'mfe', 'mae', 'favorite', 'lesson', 'exitReason', 'invalidation', 'drawings'];
   const MANUAL = ['symbol', 'side', 'qty', 'entryPrice', 'exitPrice', 'entryValue', 'pnl', 'fees', 'funding', 'leverage', 'openedAt', 'closedAt', 'category', 'status', 'exchange'];
   function publicSettings() {
     const s = { ...state.settings };

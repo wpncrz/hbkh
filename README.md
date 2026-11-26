@@ -44,7 +44,8 @@ Bybit nie pozwala stronom internetowym wołać swojego REST API (blokada CORS). 
 | Pozycje na żywo | WebSocket Bybit: uPnL, ROE, likwidacja, odległość do SL/TP |
 | Plan do otwartej pozycji | notatki, SL i screeny z *Pozycji live* po zamknięciu przechodzą do trejdu |
 | Wynik w **R** | z SL ustawionego na Bybit, liczony automatycznie |
-| Wykres trejdu | świece z wejściem, wyjściem, SL i TP; MFE/MAE i efektywność wyjścia |
+| Wykres w rozwijanej zakładce | świece z wejściem/wyjściem, **przeciągane linie SL / TP / Inwalidacji**, narzędzia: poziom, promień, linia trendu, prostokąt, Fibonacci, pozycja long/short (R:R), tekst. Rysunki zapisują się przy trejdzie |
+| TradingView | druga zakładka: oficjalny wykres TradingView z pełnym paskiem narzędzi (snapshot 📷 → wklej link w Zdjęcia) |
 | Zdjęcia | 📸 zapis wykresu, **Ctrl+V** wkleja screena, link TradingView `tradingview.com/x/...` |
 | Powiadomienia | o zamknięciu pozycji |
 
