@@ -29,6 +29,10 @@ Repo → **Settings → Pages** → *Deploy from a branch* → gałąź z kodem,
 
 Klucz jest zapisany tylko w Twojej przeglądarce. Zapytania podpisuje przeglądarka, a proxy jedynie przekazuje je dalej do Bybit, więc klucza nie zna.
 
+## Kilka kont i eval (np. Crypto Fund Trader)
+**Ustawienia → Konta Bybit → + Dodaj konto.** Każde konto ma swój klucz (live i demo to osobne klucze). Konto demo możesz oznaczyć jako **eval** i ustawić zasady (gotowy preset: CFT 1 Phase PRO: cel 12%, dzienna strata 3%, max strata 5%).
+Przełącznik konta jest na górze strony. Zakładka **Eval** pokazuje: ile brakuje do zdania, zapas do dziennego limitu i do maksymalnej straty (na żywo, z otwartymi pozycjami), ile strat przy Twoim ryzyku na trejd dzieli Cię od oblania oraz krzywą salda z liniami granicznymi.
+
 ## Dlaczego proxy?
 Bybit nie pozwala stronom internetowym wołać swojego REST API (blokada CORS). Dlatego:
 - **pozycje na żywo, saldo i egzekucje** idą WebSocketem prosto z przeglądarki i działają zawsze;

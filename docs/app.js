@@ -85,6 +85,8 @@ const ICON = {
 const S = {
   trades: [],
   settings: {},
+  account: store.get('account', 'main'),
+  allTrades: [], allPositions: [], allOrders: [], wallets: {}, conns: {},
   positions: [],
   orders: [],
   wallet: null,
@@ -94,6 +96,26 @@ const S = {
   period: store.get('period', '30d'),
   filters: store.get('filters', { q: '', side: '', result: '', setup: '', tag: '', source: '', from: '', to: '', sort: 'closedAt', dir: -1 }),
 };
+
+// ---------- konta ----------
+const accId = (x) => x?.accountId || 'main';
+const accMatch = (x) => accId(x) === S.account;
+const curAcc = () => (S.settings.accounts || []).find((a) => a.id === S.account);
+function applyAccount() {
+  const accs = S.settings.accounts || [];
+  if (accs.length && !accs.some((a) => a.id === S.account)) S.account = accs[0].id;
+  S.trades = S.allTrades.filter(accMatch);
+  S.positions = S.allPositions.filter(accMatch);
+  S.orders = S.allOrders.filter(accMatch);
+  S.wallet = S.wallets[S.account] || null;
+  S.conn = S.conns[S.account] || {};
+}
+function switchAccount(id) {
+  S.account = id; store.set('account', id);
+  applyAccount();
+  liveBuilt = '';
+  route(); updateTopbar();
+}
 
 const riskOf = (t) => {
   if (t.risk) return Math.abs(Number(t.risk));
@@ -185,7 +207,7 @@ function groupStats(trades, keyFn) {
 }
 
 // ====================== routing ======================
-const VIEWS = { dashboard: 'Dashboard', live: 'Pozycje live', chart: 'Wykres', journal: 'Dziennik', calendar: 'Kalendarz', stats: 'Statystyki', settings: 'Ustawienia' };
+const VIEWS = { dashboard: 'Dashboard', eval: 'Eval', live: 'Pozycje live', chart: 'Wykres', journal: 'Dziennik', calendar: 'Kalendarz', stats: 'Statystyki', settings: 'Ustawienia' };
 let currentView = '';
 let viewCleanup = [];
 function route() {
@@ -197,10 +219,16 @@ function route() {
   $('#pageTitle').textContent = VIEWS[view];
   const el = $('#view');
   el.innerHTML = '';
-  ({ dashboard: renderDashboard, live: renderLive, chart: renderChartView, journal: renderJournal, calendar: renderCalendar, stats: renderStats, settings: renderSettings })[view](el, arg);
+  ({ dashboard: renderDashboard, eval: renderEval, live: renderLive, chart: renderChartView, journal: renderJournal, calendar: renderCalendar, stats: renderStats, settings: renderSettings })[view](el, arg);
 }
 window.addEventListener('hashchange', route);
 function rerender() { if (currentView && !['settings', 'live', 'chart'].includes(currentView)) route(); }
+function updateNav() {
+  const evAccs = (S.settings.accounts || []).filter((a) => a.eval);
+  const n = $('#navEval');
+  n.classList.toggle('hidden', !evAccs.length);
+  n.onclick = (e) => { if (evAccs.length && !evAccs.some((a) => a.id === S.account)) { e.preventDefault(); S.account = evAccs[0].id; store.set('account', S.account); applyAccount(); liveBuilt = ''; if (location.hash === '#/eval') route(); else location.hash = '#/eval'; updateTopbar(); } };
+}
 
 function periodSeg(onChange) {
   const opts = [['today', 'Dziś'], ['7d', '7D'], ['30d', '30D'], ['90d', '90D'], ['ytd', 'YTD'], ['all', 'Wszystko']];
@@ -646,6 +674,7 @@ function renderTradePanel(el, t, row) {
     if (!confirm(`Usunąć trejd ${t.symbol} ${fmtMoney(t.pnl)}? Tej operacji nie można cofnąć.`)) return;
     await api('/api/trades/' + t.id, { method: 'DELETE' });
     S.trades = S.trades.filter((x) => x.id !== t.id);
+    S.allTrades = S.allTrades.filter((x) => x.id !== t.id);
     expandedId = null;
     route();
   };
@@ -700,12 +729,13 @@ function manualTradeModal(existing) {
       b.pnl = +(((b.side === 'Short' ? -1 : 1) * (b.exitPrice - b.entryPrice) * b.qty) - (b.fees || 0)).toFixed(6);
     }
     if (b.entryPrice && b.qty) b.entryValue = b.entryPrice * b.qty;
+    if (!existing) b.accountId = S.account;
     try {
       let saved;
       if (existing) saved = await api('/api/trades/' + existing.id, { method: 'PUT', body: b });
       else saved = await api('/api/trades', { method: 'POST', body: b });
       const i = S.trades.findIndex((x) => x.id === saved.id);
-      if (i >= 0) S.trades[i] = saved; else S.trades.push(saved);
+      if (i >= 0) S.trades[i] = saved; else { S.trades.push(saved); S.allTrades.push(saved); }
       ov.remove();
       openTrade(saved.id);
     } catch (err) { toast('Błąd', err.message, 'err'); }
@@ -724,7 +754,7 @@ function renderLive(el) {
       <button class="btn sm" id="liveRefresh" style="margin-left:auto">↻ Odśwież</button>
     </div>
     <div class="live-list" id="livePos"></div>`;
-  $('#liveRefresh').onclick = async () => { try { const r = await api('/api/live/refresh', { method: 'POST' }); S.positions = r.positions; S.wallet = r.wallet; liveUpdate(); } catch (e) { toast('Błąd', e.message, 'err'); } };
+  $('#liveRefresh').onclick = async () => { try { const r = await api('/api/live/refresh', { method: 'POST' }); S.allPositions = r.positions; S.allOrders = r.orders; S.wallets = r.wallets; S.conns = r.conns; applyAccount(); liveUpdate(); } catch (e) { toast('Błąd', e.message, 'err'); } };
   liveBuilt = '';
   viewCleanup.push(() => { destroyLiveCharts(); liveBuilt = ''; });
   liveUpdate();
@@ -812,6 +842,7 @@ function buildPosCard(box, p) {
 
 // ====================== wykres live: wspólne opcje + zlecenia ======================
 function posFor(symbol, category) { return S.positions.find((x) => x.symbol === symbol && x.category === category); }
+const accBody = (o) => ({ accountId: S.account, ...o });
 function liveChartOpts({ symbol, category, o, saveLevel, onDrawings, onSnapshot }) {
   const trading = () => !!S.settings.tradingEnabled;
   return {
@@ -824,20 +855,20 @@ function liveChartOpts({ symbol, category, o, saveLevel, onDrawings, onSnapshot 
         : { entry: c.entryPrice, sl: o.stopLoss, slAuto: c.stopLoss, tp: o.takeProfit, tpAuto: c.takeProfit, inv: o.invalidation, liq: c.liqPrice };
     },
     orders: () => S.orders.filter((x) => x.symbol === symbol && x.category === category),
-    executions: (from) => api(`/api/executions?symbol=${encodeURIComponent(symbol)}&category=${category}&from=${Math.floor(from)}`),
+    executions: (from) => api(`/api/executions?symbol=${encodeURIComponent(symbol)}&category=${category}&account=${encodeURIComponent(S.account)}&from=${Math.floor(from)}`),
     onLevel: async (f, v) => {
       saveLevel(f, v);
       const c = posFor(symbol, category);
       if (!c || !trading() || (f !== 'stopLoss' && f !== 'takeProfit')) return;
       const name = f === 'stopLoss' ? 'Stop loss' : 'Take profit';
       if (!confirm(`Ustawić ${name} na Bybit na ${fmtPrice(v)}?\n\n${symbol} ${c.side} ${fmtQty(c.size)} @ ${fmtPrice(c.entryPrice)}`)) return;
-      try { await api('/api/trade/tpsl', { method: 'POST', body: { category, symbol, positionIdx: c.positionIdx, [f]: v } }); toast(`✓ ${name} ustawiony na Bybit`, fmtPrice(v), 'ok'); }
+      try { await api('/api/trade/tpsl', { method: 'POST', body: accBody({ category, symbol, positionIdx: c.positionIdx, [f]: v }) }); toast(`✓ ${name} ustawiony na Bybit`, fmtPrice(v), 'ok'); }
       catch (e) { toast('Bybit odrzucił zmianę', e.message, 'err', 9000); }
     },
     onOrderMove: async (od, price) => {
       if (!trading()) { toast('Przesuwanie zleceń jest wyłączone', 'Włącz „Zarządzanie z wykresu” w Ustawieniach.', 'err'); return; }
       if (!confirm(`Przesunąć zlecenie ${od.side} ${fmtQty(od.qty)} na ${fmtPrice(price)}?`)) return;
-      try { await api('/api/trade/amend', { method: 'POST', body: { category, symbol, orderId: od.id, ...(od.trigger ? { triggerPrice: price } : { price }) } }); toast('✓ Zlecenie przesunięte', fmtPrice(price), 'ok'); }
+      try { await api('/api/trade/amend', { method: 'POST', body: accBody({ category, symbol, orderId: od.id, ...(od.trigger ? { triggerPrice: price } : { price }) }) }); toast('✓ Zlecenie przesunięte', fmtPrice(price), 'ok'); }
       catch (e) { toast('Bybit odrzucił zmianę', e.message, 'err', 9000); }
     },
     onDrawings, onSnapshot,
@@ -865,13 +896,13 @@ function drawOrderBox({ el, symbol, category }) {
       <span class="hint">${trading ? 'Przeciągnij linię SL/TP albo zlecenia na wykresie, żeby zmienić je na Bybit (z potwierdzeniem).' : 'Linie na wykresie zmieniają tylko dziennik. Żeby zmieniać SL/TP i zlecenia na Bybit z wykresu, włącz to w <a href="#/settings">Ustawieniach</a>.'}</span></div>`;
   el.querySelectorAll('[data-cancel]').forEach((b) => b.onclick = async () => {
     if (!confirm('Anulować zlecenie na Bybit?')) return;
-    try { await api('/api/trade/cancel', { method: 'POST', body: { category, symbol, orderId: b.dataset.cancel } }); toast('✓ Zlecenie anulowane', '', 'ok'); } catch (e) { toast('Błąd', e.message, 'err', 8000); }
+    try { await api('/api/trade/cancel', { method: 'POST', body: accBody({ category, symbol, orderId: b.dataset.cancel }) }); toast('✓ Zlecenie anulowane', '', 'ok'); } catch (e) { toast('Błąd', e.message, 'err', 8000); }
   });
   const cp = el.querySelector('[data-closepos]');
   if (cp) cp.onclick = async () => {
     const c = posFor(symbol, category);
     if (!c || !confirm(`Zamknąć CAŁĄ pozycję ${symbol} ${c.side} ${fmtQty(c.size)} po cenie rynkowej?`)) return;
-    try { await api('/api/trade/close', { method: 'POST', body: { category, symbol, side: c.side, qty: c.size, positionIdx: c.positionIdx } }); toast('✓ Wysłano zamknięcie pozycji', '', 'ok'); } catch (e) { toast('Błąd', e.message, 'err', 8000); }
+    try { await api('/api/trade/close', { method: 'POST', body: accBody({ category, symbol, side: c.side, qty: c.size, positionIdx: c.positionIdx }) }); toast('✓ Wysłano zamknięcie pozycji', '', 'ok'); } catch (e) { toast('Błąd', e.message, 'err', 8000); }
   };
 }
 
@@ -1050,26 +1081,14 @@ function renderSettings(el) {
   const listEditor = (field, title) => `<div class="f"><span class="muted" style="font-size:12px">${title}</span><div class="list-edit" data-list="${field}">${(s[field] || []).map((x) => `<span class="chip on" data-item="${esc(x)}">${esc(x)} <span class="x">×</span></span>`).join('')}<input type="text" placeholder="+ dodaj (Enter)" style="width:150px;padding:3px 8px;border-radius:20px"></div></div>`;
   el.innerHTML = `<div class="grid g2" style="align-items:start">
     <div>
-      <div class="card settings-section"><h3>Połączenie z Bybit</h3>
-        <div class="grid" style="gap:12px">
-          <div class="hint">Utwórz klucz na <a href="https://www.bybit.com/app/user/api-management" target="_blank" rel="noopener">bybit.com → API Management</a>: typ <b>System-generated</b>, uprawnienia <b>Read-Only</b> (zaznacz Contract / Unified Trading – Orders & Positions oraz Wallet). <b>Nie ustawiaj ograniczenia IP</b>. Klucz zostaje tylko w tej przeglądarce (IndexedDB na Twoim urządzeniu).</div>
-          <label class="f">API Key ${s.hasKeys ? `<span class="pos">✓ zapisany (${esc(s.apiKeyMasked)})</span>` : ''}<input type="text" id="apiKey" placeholder="${s.hasKeys ? 'zostaw puste, aby nie zmieniać' : 'API Key'}" autocomplete="off"></label>
-          <label class="f">API Secret<input type="password" id="apiSecret" placeholder="${s.hasKeys ? '••••••••' : 'API Secret'}" autocomplete="new-password"></label>
-          <div class="grid g2">
-            <label class="f">Sieć<select id="network">
-              <option value="mainnet" ${s.network === 'mainnet' ? 'selected' : ''}>Mainnet (api.bybit.com)</option>
-              <option value="bytick" ${s.network === 'bytick' ? 'selected' : ''}>Mainnet – bytick.com (alternatywny)</option>
-              <option value="demo" ${s.network === 'demo' ? 'selected' : ''}>Demo trading</option>
-              <option value="testnet" ${s.network === 'testnet' ? 'selected' : ''}>Testnet</option>
-              <option value="custom" ${s.network === 'custom' ? 'selected' : ''}>Własny URL REST</option></select></label>
-            <label class="f">Własny URL (opcjonalnie)<input type="text" id="customRestUrl" value="${esc(s.customRestUrl || '')}" placeholder="https://api.bybit.nl"></label>
-          </div>
-          <div class="f"><span class="muted" style="font-size:12px">Rynki do importu</span><div class="row">
-            <label class="toggle"><input type="checkbox" data-cat="linear" ${s.categories?.includes('linear') ? 'checked' : ''}> USDT/USDC Perpetual</label>
-            <label class="toggle"><input type="checkbox" data-cat="inverse" ${s.categories?.includes('inverse') ? 'checked' : ''}> Inverse</label></div></div>
-          <div class="row"><button class="btn primary" id="saveKeys">Zapisz</button><button class="btn" id="testKeys">Testuj połączenie</button>${s.hasKeys ? '<button class="btn ghost danger" id="clearKeys">Usuń klucze</button>' : ''}</div>
-          <div id="testRes" class="hint"></div>
-        </div>
+      <div class="card settings-section"><h3>Konta Bybit <button class="btn sm primary right" id="addAcc">+ Dodaj konto</button></h3>
+        <div class="acc-list">${(s.accounts || []).map((a) => `<div class="acc-item">
+          <div><b>${esc(a.name)}</b> ${a.eval ? '<span class="pill tag">Eval</span>' : ''} <span class="pill tag">${esc(NETWORK_NAMES[a.network] || a.network)}</span><br>
+            <span class="muted" style="font-size:12px">${a.hasKeys ? `klucz ${esc(a.apiKeyMasked)}` : '<span class="neg">brak klucza</span>'} · ${S.allTrades.filter((t) => accId(t) === a.id).length} trejdów</span>
+            <div class="hint" data-testres="${esc(a.id)}"></div></div>
+          <div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm" data-acctest="${esc(a.id)}">Test</button><button class="btn sm" data-accedit="${esc(a.id)}">Edytuj</button></div>
+        </div>`).join('') || '<div class="muted">Brak kont – dodaj pierwsze konto Bybit.</div>'}</div>
+        <div class="hint" style="margin-top:10px">Każde konto ma <b>własny klucz</b>: klucz z konta live nie działa na demo i odwrotnie. Klucz demo tworzysz po przełączeniu Bybit w tryb <b>Demo Trading</b>. Klucze zostają tylko w tej przeglądarce. <b>Nigdy nie wysyłaj ich nikomu</b>, także na czacie.</div>
       </div>
       <div class="card settings-section"><h3>Proxy do historii trejdów <span class="right" id="proxyState"></span></h3>
         <div class="grid" style="gap:12px">
@@ -1136,25 +1155,16 @@ function renderSettings(el) {
   const saveSettings = async (patch, msg = 'Zapisano ustawienia') => {
     try { S.settings = await api('/api/settings', { method: 'PUT', body: patch }); toast(msg, '', 'ok', 2000); updateTopbar(); return true; } catch (e) { toast('Błąd', e.message, 'err'); return false; }
   };
-  const cats = () => $$('[data-cat]').filter((c) => c.checked).map((c) => c.dataset.cat);
-  $('#saveKeys').onclick = async () => {
-    const patch = { network: $('#network').value, customRestUrl: $('#customRestUrl').value, categories: cats().length ? cats() : ['linear'] };
-    if ($('#apiKey').value.trim()) patch.apiKey = $('#apiKey').value.trim();
-    if ($('#apiSecret').value.trim()) patch.apiSecret = $('#apiSecret').value.trim();
-    const firstTime = !S.settings.hasKeys && patch.apiKey;
-    if (await saveSettings(patch)) {
-      route();
-      if (firstTime) { toast('Klucze zapisane', 'Uruchamiam pełny import historii…', 'ok'); startSync(true); }
-    }
-  };
-  $('#testKeys').onclick = async () => {
-    const out = $('#testRes');
+  $('#addAcc').onclick = () => accountModal();
+  $$('[data-accedit]').forEach((x) => x.onclick = () => accountModal((S.settings.accounts || []).find((a) => a.id === x.dataset.accedit)));
+  $$('[data-acctest]').forEach((x) => x.onclick = async () => {
+    const out = $(`[data-testres="${CSS.escape(x.dataset.acctest)}"]`);
     out.innerHTML = 'Testowanie…';
     try {
-      const r = await api('/api/bybit/test', { method: 'POST' });
-      out.innerHTML = `<span class="pos">✓ Połączono</span> (${esc(r.transport)}) · UID ${esc(r.uid)} · ${r.readOnly ? '<span class="pos">Read-Only ✓</span>' : '<span class="neg">⚠ klucz ma uprawnienia do handlu – zalecany Read-Only</span>'}${r.equity !== null ? ` · equity ${fmtMoney(r.equity, false)}` : ''}${r.expiredAt ? ` · wygasa ${fmtDate(new Date(r.expiredAt).getTime(), false)}` : ''}`;
+      const r = await api('/api/bybit/test', { method: 'POST', body: { accountId: x.dataset.acctest } });
+      out.innerHTML = `<span class="pos">✓ Połączono</span> · UID ${esc(r.uid)} · ${r.readOnly ? 'tylko odczyt' : '<b>odczyt i zapis</b>'}${r.equity !== null ? ` · equity ${fmtMoney(r.equity, false)}` : ''}`;
     } catch (e) { out.innerHTML = `<span class="neg">✗ ${esc(e.message)}</span>`; }
-  };
+  });
   const proxyState = () => { $('#proxyState').innerHTML = S.settings.transport ? `<span class="pos">✓ ${esc(S.settings.transport)}</span>` : '<span class="dim">nie sprawdzono</span>'; };
   proxyState();
   $('#saveProxy').onclick = async () => { if (await saveSettings({ proxyUrl: $('#proxyUrl').value })) $('#testProxy').click(); };
@@ -1170,7 +1180,6 @@ function renderSettings(el) {
   };
   $('#backupBtn').onclick = async (e) => { e.target.disabled = true; try { await Backend.backup(); toast('Backup pobrany', '', 'ok'); } finally { e.target.disabled = false; } };
   $('#demoBtn').onclick = async () => { Backend.hasDemo ? Backend.clearDemo() : Backend.loadDemo(); await loadTrades(); route(); toast(Backend.hasDemo ? 'Wczytano dane demo' : 'Usunięto dane demo', '', 'ok'); };
-  const ck = $('#clearKeys'); if (ck) ck.onclick = async () => { if (confirm('Usunąć zapisane klucze API?')) { await saveSettings({ clearKeys: true }, 'Usunięto klucze'); route(); } };
   $('#saveAuto').onclick = () => saveSettings({ liveTracking: $('#liveTracking').checked, mergePartials: $('#mergePartials').checked, notifications: $('#notifications').checked, autoSyncMinutes: Number($('#autoSyncMinutes').value), historyDays: Number($('#historyDays').value) });
   $('#tradingEnabled').onchange = async (e) => {
     if (e.target.checked && !confirm('Włączyć zmienianie SL/TP i zleceń na Bybit z wykresu? Każda zmiana i tak wymaga potwierdzenia.')) { e.target.checked = false; return; }
@@ -1192,12 +1201,249 @@ function renderSettings(el) {
   };
 }
 
+// ====================== konto: dodawanie / edycja (z ustawieniami evala) ======================
+const NETWORK_NAMES = { mainnet: 'Live', bytick: 'Live (bytick)', demo: 'Demo', testnet: 'Testnet', custom: 'Własny URL' };
+const EVAL_PRESETS = {
+  cft1pro: { label: 'Crypto Fund Trader – 1 Phase PRO', target: 12, daily: 3, max: 5, maxType: 'static', dailyBasis: 'initial', reset: '00:00', split: 80, minDays: 0 },
+  custom: { label: 'Własne zasady', target: 10, daily: 5, max: 10, maxType: 'static', dailyBasis: 'initial', reset: '00:00', split: 80, minDays: 0 },
+};
+function accountModal(acc) {
+  const a = acc || { name: '', network: 'mainnet', categories: ['linear'], eval: null };
+  const ev = a.eval || { preset: 'cft1pro', size: 5000, ...EVAL_PRESETS.cft1pro, startDate: Date.now(), riskPct: 0.5 };
+  const ov = document.createElement('div');
+  ov.className = 'overlay'; ov.style.justifyContent = 'center';
+  ov.innerHTML = `<div class="modal"><h2>${acc ? 'Edytuj konto' : 'Nowe konto Bybit'}</h2>
+    <form class="grid" style="gap:12px">
+      <div class="grid g2">
+        <label class="f">Nazwa<input type="text" name="name" required value="${esc(a.name)}" placeholder="np. CFT Eval 5k"></label>
+        <label class="f">Sieć<select name="network">${Object.entries(NETWORK_NAMES).map(([k, l]) => `<option value="${k}" ${a.network === k ? 'selected' : ''}>${k === 'demo' ? 'Demo trading (np. eval CFT)' : l}</option>`).join('')}</select></label>
+      </div>
+      <label class="f">API Key ${a.hasKeys ? `<span class="pos">✓ zapisany (${esc(a.apiKeyMasked)})</span>` : ''}<input type="text" name="apiKey" autocomplete="off" placeholder="${a.hasKeys ? 'zostaw puste, aby nie zmieniać' : 'API Key'}"></label>
+      <label class="f">API Secret<input type="password" name="apiSecret" autocomplete="new-password" placeholder="${a.hasKeys ? '••••••••' : 'API Secret'}"></label>
+      <label class="f" data-custom style="${a.network === 'custom' ? '' : 'display:none'}">Własny URL REST<input type="text" name="customRestUrl" value="${esc(a.customRestUrl || '')}"></label>
+      <label class="toggle"><input type="checkbox" name="isEval" ${a.eval ? 'checked' : ''}> To konto to <b>eval / challenge</b> (pokaż postęp i limity)</label>
+      <div class="grid eval-cfg" data-evalcfg style="gap:12px;${a.eval ? '' : 'display:none'}">
+        <div class="grid g2">
+          <label class="f">Zasady<select name="preset">${Object.entries(EVAL_PRESETS).map(([k, p]) => `<option value="${k}" ${ev.preset === k ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
+          <label class="f">Wielkość konta ($)<input type="number" step="any" name="size" value="${ev.size}"></label>
+        </div>
+        <div class="grid g3">
+          <label class="f">Cel zysku %<input type="number" step="any" name="target" value="${ev.target}"></label>
+          <label class="f">Max dzienna strata %<input type="number" step="any" name="daily" value="${ev.daily}"></label>
+          <label class="f">Max całkowita strata %<input type="number" step="any" name="max" value="${ev.max}"></label>
+        </div>
+        <div class="grid g3">
+          <label class="f">Max strata liczona<select name="maxType"><option value="static" ${ev.maxType === 'static' ? 'selected' : ''}>od salda początkowego</option><option value="trailing" ${ev.maxType === 'trailing' ? 'selected' : ''}>od szczytu (trailing)</option></select></label>
+          <label class="f">Dzienny limit od<select name="dailyBasis"><option value="initial" ${ev.dailyBasis === 'initial' ? 'selected' : ''}>salda początkowego</option><option value="dayStart" ${ev.dailyBasis === 'dayStart' ? 'selected' : ''}>salda z początku dnia</option></select></label>
+          <label class="f">Reset dnia (UTC)<input type="time" name="reset" value="${ev.reset || '00:00'}"></label>
+        </div>
+        <div class="grid g3">
+          <label class="f">Start evala<input type="datetime-local" name="startDate" value="${toLocalInput(ev.startDate)}"></label>
+          <label class="f">Ryzyko / trejd %<input type="number" step="any" name="riskPct" value="${ev.riskPct ?? 0.5}"></label>
+          <label class="f">Korekta salda $<input type="number" step="any" name="adjust" value="${ev.adjust || 0}" title="Jeśli saldo w panelu CFT różni się od wyliczonego"></label>
+        </div>
+        <div class="hint">Liczone z Twoich zamkniętych trejdów od daty startu + niezrealizowany PnL otwartych pozycji. Sprawdź zasady w panelu CFT i w razie różnicy popraw je tutaj.</div>
+      </div>
+      <div class="row" style="margin-top:6px">${acc ? '<button type="button" class="btn ghost danger" data-del>Usuń konto</button>' : ''}<span style="flex:1"></span><button type="button" class="btn ghost" data-cancel>Anuluj</button><button class="btn primary">Zapisz</button></div>
+    </form></div>`;
+  document.body.appendChild(ov);
+  const f = $('form', ov);
+  ov.onclick = (e) => { if (e.target === ov || e.target.dataset.cancel !== undefined) ov.remove(); };
+  f.network.onchange = () => { $('[data-custom]', ov).style.display = f.network.value === 'custom' ? '' : 'none'; if (f.network.value === 'demo' && !acc && !f.isEval.checked) { f.isEval.checked = true; f.isEval.onchange(); } };
+  f.isEval.onchange = () => { $('[data-evalcfg]', ov).style.display = f.isEval.checked ? '' : 'none'; };
+  f.preset.onchange = () => { const p = EVAL_PRESETS[f.preset.value]; for (const k of ['target', 'daily', 'max', 'maxType', 'dailyBasis', 'reset']) f[k].value = p[k]; };
+  const del = $('[data-del]', ov);
+  if (del) del.onclick = async () => {
+    const n = S.allTrades.filter((t) => accId(t) === acc.id).length;
+    if (!confirm(`Usunąć konto „${acc.name}”?`)) return;
+    const deleteTrades = n > 0 && confirm(`Usunąć też ${n} trejdów tego konta? (Anuluj = zostaw trejdy)`);
+    await api('/api/accounts/' + acc.id, { method: 'DELETE', body: { deleteTrades } });
+    ov.remove(); await reloadSettings(); await loadTrades(); route();
+  };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = { name: f.name.value.trim() || 'Konto', network: f.network.value, customRestUrl: f.customRestUrl.value.trim() };
+    if (f.apiKey.value.trim()) body.apiKey = f.apiKey.value.trim();
+    if (f.apiSecret.value.trim()) body.apiSecret = f.apiSecret.value.trim();
+    body.eval = f.isEval.checked ? {
+      preset: f.preset.value, size: Number(f.size.value) || 0, target: Number(f.target.value), daily: Number(f.daily.value), max: Number(f.max.value),
+      maxType: f.maxType.value, dailyBasis: f.dailyBasis.value, reset: f.reset.value || '00:00', startDate: fromLocalInput(f.startDate.value) || Date.now(),
+      riskPct: Number(f.riskPct.value) || 0.5, adjust: Number(f.adjust.value) || 0, split: EVAL_PRESETS[f.preset.value]?.split || 80,
+    } : null;
+    try {
+      const saved = await api('/api/accounts' + (acc ? '/' + acc.id : ''), { method: acc ? 'PUT' : 'POST', body });
+      ov.remove();
+      await reloadSettings();
+      if (!acc) switchAccount(saved.id); else route();
+      toast(acc ? 'Zapisano konto' : 'Dodano konto', body.apiKey ? 'Pobieram historię…' : '', 'ok');
+      if (body.apiKey) startSync(true, saved.id);
+    } catch (err) { toast('Błąd', err.message, 'err'); }
+  };
+}
+async function reloadSettings() { S.settings = await api('/api/settings'); applyAccount(); updateTopbar(); }
+
+// ====================== EVAL ======================
+function evalStats(acc) {
+  const ev = acc.eval, size = Number(ev.size) || 0, start = ev.startDate || 0;
+  const trades = S.allTrades.filter((t) => accId(t) === acc.id && t.closedAt >= start).sort((a, b) => a.closedAt - b.closedAt);
+  const positions = S.allPositions.filter((p) => accId(p) === acc.id);
+  const upnl = positions.reduce((s, p) => s + p.unrealisedPnl, 0);
+  const base = size + (Number(ev.adjust) || 0);
+  const realized = trades.reduce((s, t) => s + net(t), 0);
+  const balance = base + realized, equity = balance + upnl;
+  // dzień handlowy wg resetu UTC
+  const [hh, mm] = String(ev.reset || '00:00').split(':').map(Number);
+  const dayStartOf = (ms) => { const d = new Date(ms); d.setUTCHours(hh || 0, mm || 0, 0, 0); if (d.getTime() > ms) d.setTime(d.getTime() - DAY); return d.getTime(); };
+  const now = Date.now();
+  const dayStart = dayStartOf(now), nextReset = dayStart + DAY;
+  const balAt = (ms) => base + trades.filter((t) => t.closedAt < ms).reduce((s, t) => s + net(t), 0);
+  const dayStartBal = balAt(dayStart);
+  const dailyAmt = (ev.dailyBasis === 'dayStart' ? dayStartBal : size) * ev.daily / 100;
+  const dailyFloor = dayStartBal - dailyAmt;
+  // max strata (statyczna albo od szczytu)
+  let peak = base, run = base;
+  for (const t of trades) { run += net(t); peak = Math.max(peak, run); }
+  const maxAmt = size * ev.max / 100;
+  const maxFloor = ev.maxType === 'trailing' ? Math.min(peak - maxAmt, base) : base - maxAmt;
+  const targetBal = base + size * ev.target / 100;
+  // historia: czy któraś granica została przekroczona na zamkniętych trejdach
+  let breach = null; run = base; let pk = base;
+  const dayBase = new Map();
+  for (const t of trades) {
+    const ds = dayStartOf(t.closedAt);
+    if (!dayBase.has(ds)) dayBase.set(ds, run);
+    run += net(t); pk = Math.max(pk, run);
+    const dAmt = (ev.dailyBasis === 'dayStart' ? dayBase.get(ds) : size) * ev.daily / 100;
+    const mf = ev.maxType === 'trailing' ? Math.min(pk - maxAmt, base) : base - maxAmt;
+    if (!breach && run <= mf) breach = { type: 'max', at: t.closedAt };
+    if (!breach && run <= dayBase.get(ds) - dAmt) breach = { type: 'daily', at: t.closedAt };
+  }
+  if (!breach && equity <= maxFloor) breach = { type: 'max', at: now, live: true };
+  if (!breach && equity <= dailyFloor) breach = { type: 'daily', at: now, live: true };
+  const days = new Set(trades.map((t) => dayStartOf(t.closedAt))).size;
+  const passed = !breach && balance >= targetBal && days >= (ev.minDays || 0);
+  const risk = size * (ev.riskPct || 0.5) / 100;
+  return {
+    ev, size, base, trades, positions, upnl, realized, balance, equity, targetBal, toTarget: targetBal - balance,
+    profitPct: (realized / size) * 100, targetAmt: size * ev.target / 100,
+    dayStart, nextReset, dayStartBal, todayPnl: equity - dayStartBal, dailyAmt, dailyFloor, dailyRoom: equity - dailyFloor,
+    maxAmt, maxFloor, maxRoom: equity - maxFloor, peak, breach, passed, days, risk,
+    lossesToday: risk > 0 ? Math.floor(Math.max(0, equity - dailyFloor) / risk) : 0, lossesTotal: risk > 0 ? Math.floor(Math.max(0, equity - maxFloor) / risk) : 0,
+    st: calcStats(trades),
+  };
+}
+const pctClamp = (v) => Math.max(0, Math.min(100, v));
+function evalBar(fillPct, color, markers = '') { return `<div class="ebar"><i style="width:${pctClamp(fillPct)}%;background:${color}"></i>${markers}</div>`; }
+const roomColor = (room, amt) => (room <= 0 ? 'var(--red)' : room / amt < 0.3 ? 'var(--red)' : room / amt < 0.6 ? 'var(--accent)' : 'var(--green)');
+
+function renderEval(el, arg) {
+  const evAccs = (S.settings.accounts || []).filter((a) => a.eval);
+  if (!evAccs.length) {
+    el.innerHTML = `<div class="card empty"><div class="big">🏁</div><h2>Brak konta eval</h2><p>Dodaj konto demo z kluczem API i zaznacz „To konto to eval”. Zobaczysz tu postęp do celu i zapas do limitów strat.</p><button class="btn primary" onclick="accountModal()">+ Dodaj konto eval</button></div>`;
+    return;
+  }
+  const acc = evAccs.find((a) => a.id === S.account);
+  if (!acc) {
+    el.innerHTML = `<div class="card empty"><div class="big">🏁</div><h2>Wybierz konto eval</h2><p>Aktywne konto (${esc(curAcc()?.name || '')}) nie jest evalem.</p><div class="row" style="justify-content:center">${evAccs.map((a) => `<button class="btn primary" onclick="switchAccount('${esc(a.id)}')">${esc(a.name)}</button>`).join('')}</div></div>`;
+    return;
+  }
+  el.innerHTML = `${evAccs.length > 1 ? `<div class="seg" style="margin-bottom:14px">${evAccs.map((a) => `<button class="${a.id === acc.id ? 'on' : ''}" onclick="switchAccount('${esc(a.id)}')">${esc(a.name)}</button>`).join('')}</div>` : ''}
+    <div id="evalBox"></div>
+    <div class="grid split" style="margin-top:14px">
+      <div class="card"><h3>Saldo evala <span class="right muted" style="font-size:12px">linie: cel · limit dzienny · max strata</span></h3><div class="chart-box" id="evChart"></div></div>
+      <div class="card"><h3>Dni</h3><div id="evDays" class="tbl-wrap"></div></div>
+    </div>`;
+  updateEvalLive();
+  const e = evalStats(acc);
+  // wykres salda
+  const ch = makeChart($('#evChart'), { timeScale: { borderColor: cssVar('--line'), timeVisible: true } });
+  const ser = ch.addLineSeries({ color: cssVar('--accent'), lineWidth: 2 });
+  let run = e.base, lastT = 0;
+  const pts = [{ time: localSec(e.ev.startDate || (e.trades[0]?.closedAt || Date.now()) - 60000), value: e.base }];
+  lastT = pts[0].time;
+  for (const t of e.trades) { run += net(t); let time = localSec(t.closedAt); if (time <= lastT) time = lastT + 1; lastT = time; pts.push({ time, value: +run.toFixed(2) }); }
+  const nowT = Math.max(localSec(Date.now()), lastT + 1);
+  pts.push({ time: nowT, value: +e.equity.toFixed(2) });
+  ser.setData(pts);
+  ser.createPriceLine({ price: e.targetBal, color: cssVar('--green'), lineWidth: 2, lineStyle: 2, title: 'Cel' });
+  ser.createPriceLine({ price: e.maxFloor, color: cssVar('--red'), lineWidth: 2, lineStyle: 0, title: 'Max strata' });
+  ser.createPriceLine({ price: e.dailyFloor, color: '#f97316', lineWidth: 1, lineStyle: 2, title: 'Limit dziś' });
+  ser.createPriceLine({ price: e.base, color: cssVar('--muted'), lineWidth: 1, lineStyle: 1, title: 'Start' });
+  ch.priceScale('right').applyOptions({ autoScale: true });
+  ser.applyOptions({ autoscaleInfoProvider: (orig) => { const r = orig(); if (!r) return r; return { priceRange: { minValue: Math.min(r.priceRange.minValue, e.maxFloor) - e.size * 0.005, maxValue: Math.max(r.priceRange.maxValue, e.targetBal) + e.size * 0.005 } }; } });
+  ch.timeScale().fitContent();
+  // dni
+  const byDay = new Map();
+  const [hh, mm] = String(e.ev.reset || '00:00').split(':').map(Number);
+  for (const t of e.trades) { const d = new Date(t.closedAt); d.setUTCHours(hh || 0, mm || 0, 0, 0); if (d.getTime() > t.closedAt) d.setTime(d.getTime() - DAY); const k = d.getTime(); const o = byDay.get(k) || { pnl: 0, n: 0 }; o.pnl += net(t); o.n++; byDay.set(k, o); }
+  $('#evDays').innerHTML = byDay.size ? `<table class="tbl"><thead><tr><th>Dzień</th><th class="r">Trejdy</th><th class="r">PnL</th><th class="r">Limit</th></tr></thead><tbody>${[...byDay.entries()].sort((a, b) => b[0] - a[0]).map(([k, o]) => `<tr style="cursor:default"><td>${fmtDate(k + 1, false)}</td><td class="r muted">${o.n}</td><td class="r num ${cls(o.pnl)}">${fmtMoney(o.pnl)}</td><td class="r muted">${o.pnl < 0 ? fmtPct((-o.pnl / e.dailyAmt) * 100, 0) : '—'}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">Brak zamkniętych trejdów od startu evala.</div>';
+}
+function updateEvalLive() {
+  const box = $('#evalBox'); if (!box) return;
+  const acc = curAcc(); if (!acc?.eval) return;
+  const e = evalStats(acc);
+  const status = e.breach ? `<span class="pill short" style="font-size:13px;padding:3px 10px">✗ ${e.breach.live ? 'LIMIT PRZEKROCZONY TERAZ' : 'PRAWDOPODOBNIE OBLANY'}</span>`
+    : e.passed ? '<span class="pill long" style="font-size:13px;padding:3px 10px">✓ CEL OSIĄGNIĘTY</span>' : '<span class="pill tag" style="font-size:13px;padding:3px 10px">W trakcie</span>';
+  const resetIn = e.nextReset - Date.now();
+  const tgtPct = (e.realized / e.targetAmt) * 100;
+  const dailyUsed = Math.max(0, -e.todayPnl), maxUsed = Math.max(0, e.base - e.equity);
+  box.innerHTML = `<div class="card ev-head">
+      <div><div class="muted" style="font-size:12px">${esc(acc.name)} · ${fmtMoney(e.size, false, 0)} · start ${fmtDate(e.ev.startDate, false)} · ${e.days} dni handlu · ${e.st.n} trejdów</div>
+        <div class="row" style="gap:14px;margin-top:4px"><span class="ev-big num">${fmtMoney(e.equity, false)}</span>${status}</div>
+        <div class="muted" style="font-size:12px;margin-top:2px">saldo ${fmtMoney(e.balance, false)}${e.positions.length ? ` · otwarte: <b class="${cls(e.upnl)}">${fmtMoney(e.upnl)}</b>` : ''} · wynik <b class="${cls(e.realized)}">${fmtMoney(e.realized)} (${fmtPct(e.profitPct, 2)})</b></div>
+        ${e.breach ? `<div class="neg" style="font-size:12px;margin-top:4px">${e.breach.type === 'daily' ? 'Przekroczony dzienny limit straty' : 'Przekroczona maksymalna strata'} ${e.breach.live ? '(na bieżącym equity)' : '– ' + fmtDate(e.breach.at) + ' (wg zamkniętych trejdów)'}. Sprawdź status w panelu CFT.</div>` : ''}
+      </div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card ev-card"><div class="ev-l">🎯 Do zdania</div>
+        <div class="ev-v num ${e.toTarget <= 0 ? 'pos' : ''}">${e.toTarget <= 0 ? 'Cel osiągnięty' : fmtMoney(e.toTarget, false)}</div>
+        ${evalBar(tgtPct, 'var(--green)')}
+        <div class="ev-s">${fmtMoney(e.realized)} z ${fmtMoney(e.targetAmt, false)} (${fmtPct(Math.max(0, tgtPct), 0)}) · cel ${e.ev.target}% = saldo ${fmtMoney(e.targetBal, false)}${e.risk ? ` · ok. ${Math.max(0, Math.ceil(e.toTarget / (e.risk * 2)))} wygranych po 2R` : ''}</div></div>
+      <div class="card ev-card"><div class="ev-l">📅 Dzienny limit straty <span class="dim">· reset za ${fmtDur(resetIn)}</span></div>
+        <div class="ev-v num" style="color:${roomColor(e.dailyRoom, e.dailyAmt)}">zapas ${fmtMoney(Math.max(0, e.dailyRoom), false)}</div>
+        ${evalBar((dailyUsed / e.dailyAmt) * 100, roomColor(e.dailyRoom, e.dailyAmt))}
+        <div class="ev-s">dziś ${fmtMoney(e.todayPnl)} · limit −${fmtMoney(e.dailyAmt, false)} (${e.ev.daily}%) · oblanie przy equity ${fmtMoney(e.dailyFloor, false)}${e.risk ? ` · <b>${e.lossesToday}</b> strat po ${fmtMoney(e.risk, false, 0)} do limitu` : ''}</div></div>
+      <div class="card ev-card"><div class="ev-l">🛑 Max strata (${e.ev.maxType === 'trailing' ? 'od szczytu' : 'od startu'})</div>
+        <div class="ev-v num" style="color:${roomColor(e.maxRoom, e.maxAmt)}">zapas ${fmtMoney(Math.max(0, e.maxRoom), false)}</div>
+        ${evalBar((maxUsed / e.maxAmt) * 100, roomColor(e.maxRoom, e.maxAmt))}
+        <div class="ev-s">limit −${fmtMoney(e.maxAmt, false)} (${e.ev.max}%) · oblanie przy equity ${fmtMoney(e.maxFloor, false)}${e.risk ? ` · <b>${e.lossesTotal}</b> strat po ${fmtMoney(e.risk, false, 0)} do oblania` : ''}</div></div>
+    </div>
+    <div class="kpis" style="margin-top:14px">
+      ${kpi('Win rate', fmtPct(e.st.winRate), `${e.st.wins}W / ${e.st.losses}L`)}
+      ${kpi('Profit factor', e.st.pf === Infinity ? '∞' : fmtNum(e.st.pf))}
+      ${kpi('Śr. R', e.st.avgR === null ? '—' : fmtNum(e.st.avgR) + 'R')}
+      ${kpi('Najgorszy trejd', fmtMoney(e.st.worst), '', 'neg')}
+      ${kpi('Ryzyko / trejd', fmtMoney(e.risk, false), `${e.ev.riskPct ?? 0.5}% konta`)}
+      ${kpi('Po zdaniu (' + (e.ev.split || 80) + '%)', 'z $1 000 → ' + fmtMoney(1000 * (e.ev.split || 80) / 100, false, 0), 'zysk na koncie funded')}
+    </div>`;
+}
+
 // ====================== topbar / sync / SSE ======================
 function updateTopbar() {
+  updateNav();
+  const accs = S.settings.accounts || [];
+  const sel = $('#accSel');
+  sel.classList.toggle('hidden', accs.length < 2);
+  const opts = accs.map((a) => `<option value="${esc(a.id)}" ${a.id === S.account ? 'selected' : ''}>${esc(a.name)}${a.network === 'demo' ? ' (demo)' : ''}</option>`).join('');
+  if (sel.dataset.opts !== opts) { sel.innerHTML = opts; sel.dataset.opts = opts; }
+  sel.value = S.account;
+  const strip = $('#evalStrip');
+  const acc = curAcc();
+  if (acc?.eval) {
+    const e = evalStats(acc);
+    strip.classList.remove('hidden');
+    strip.innerHTML = `<a href="#/eval" title="Szczegóły evala">
+      <span>🎯 <b class="${e.toTarget <= 0 ? 'pos' : ''}">${e.toTarget <= 0 ? 'cel ✓' : fmtMoney(e.toTarget, false, 0)}</b></span>
+      <span style="color:${roomColor(e.dailyRoom, e.dailyAmt)}">dziś zapas <b>${fmtMoney(Math.max(0, e.dailyRoom), false, 0)}</b></span>
+      <span style="color:${roomColor(e.maxRoom, e.maxAmt)}">max zapas <b>${fmtMoney(Math.max(0, e.maxRoom), false, 0)}</b></span></a>`;
+    // ostrzeżenie raz dziennie przy małym zapasie
+    const wk = 'evWarn_' + acc.id + '_' + e.dayStart;
+    if (e.dailyRoom > 0 && e.dailyRoom / e.dailyAmt < 0.3 && !store.get(wk, false)) { store.set(wk, true); toast('⚠ Blisko dziennego limitu', `Zostało ${fmtMoney(e.dailyRoom, false)} do oblania dziś. Rozważ koniec handlu na dziś.`, 'err', 15000); }
+  } else strip.classList.add('hidden');
   const w = S.wallet;
   const upnl = S.positions.reduce((s, p) => s + p.unrealisedPnl, 0);
   const today = S.trades.filter((t) => dayKey(t.closedAt) === dayKey(Date.now())).reduce((s, t) => s + net(t), 0);
-  $('#walletChip').innerHTML = (w ? `<div>Equity<b>${fmtMoney(w.totalEquity, false)}</b></div>` : '') +
+  $('#walletChip').innerHTML = (w && !curAcc()?.eval ? `<div>Equity<b>${fmtMoney(w.totalEquity, false)}</b></div>` : '') +
     (S.positions.length ? `<div>uPnL<b class="${cls(upnl)}">${fmtMoney(upnl)}</b></div>` : '') +
     `<div>Dziś<b class="${cls(today)}">${fmtMoney(today)}</b></div>`;
   const b = $('#posBadge');
@@ -1215,13 +1461,14 @@ function updateTopbar() {
   $('#syncBar').style.width = S.sync.running ? `${(S.sync.progress || 0) * 100}%` : '0';
 }
 
-async function startSync(full = false) {
+async function startSync(full = false, accountId = null) {
   if (!S.settings.hasKeys) { toast('Brak kluczy API', 'Dodaj klucz Bybit w ustawieniach', 'err', 4000, { label: 'Przejdź do ustawień', fn: () => (location.hash = '#/settings') }); return; }
-  try { S.sync = await api('/api/sync', { method: 'POST', body: { full } }); updateTopbar(); } catch (e) { toast('Błąd synchronizacji', e.message, 'err'); }
+  try { S.sync = await api('/api/sync', { method: 'POST', body: { full, accountId } }); updateTopbar(); } catch (e) { toast('Błąd synchronizacji', e.message, 'err'); }
 }
 
 async function loadTrades() {
-  S.trades = await api('/api/trades');
+  S.allTrades = await api('/api/trades');
+  applyAccount();
   rerender();
   updateTopbar();
 }
@@ -1231,11 +1478,13 @@ function connectStream() {
   Backend.subscribe((m) => {
     switch (m.type) {
       case 'hello':
-        S.positions = m.data.positions; S.orders = m.data.orders || []; S.wallet = m.data.wallet; S.conn = m.data.conn; S.sync = { ...S.sync, ...m.data.sync };
+        S.allPositions = m.data.positions; S.allOrders = m.data.orders || []; S.wallets = m.data.wallets || {}; S.conns = m.data.conns || {}; S.sync = { ...S.sync, ...m.data.sync };
+        applyAccount();
         updateTopbar(); if (currentView === 'live') liveUpdate();
         break;
       case 'positions':
-        S.positions = m.data;
+        S.allPositions = m.data; S.positions = m.data.filter(accMatch);
+        if (currentView === 'eval') updateEvalLive();
         if (m.data.some((p) => !S.drafts[p.key] || !S.drafts[p.key].openedAt)) {
           api('/api/live').then((l) => { for (const [k, d] of Object.entries(l.drafts)) if (!S.drafts[k]?.openedAt) S.drafts[k] = d; if (currentView === 'live') { liveBuilt = ''; liveUpdate(); } }).catch(() => {});
         }
@@ -1243,9 +1492,9 @@ function connectStream() {
         redrawOrderBoxes();
         if (currentView === 'chart') updateChartPos();
         break;
-      case 'orders': S.orders = m.data; redrawOrderBoxes(); break;
-      case 'wallet': S.wallet = m.data; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
-      case 'conn': S.conn = m.data; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
+      case 'orders': S.allOrders = m.data; S.orders = m.data.filter(accMatch); redrawOrderBoxes(); break;
+      case 'wallets': S.wallets = m.data; S.wallet = m.data[S.account] || null; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
+      case 'conn': S.conns = m.data; S.conn = m.data[S.account] || {}; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
       case 'execution':
         for (const e of m.data) if (e.type === 'Trade') toast(`${e.side === 'Buy' ? '🟢' : '🔴'} ${e.symbol} ${e.side}`, `${fmtQty(e.qty)} @ ${fmtPrice(e.price)}`, '', 3500);
         break;
@@ -1282,6 +1531,7 @@ function connectStream() {
 function applyTheme() { document.documentElement.dataset.theme = store.get('theme', 'dark'); }
 $('#themeBtn').onclick = () => { store.set('theme', store.get('theme', 'dark') === 'dark' ? 'light' : 'dark'); applyTheme(); route(); };
 $('#syncBtn').onclick = () => startSync(false);
+$('#accSel').onchange = (e) => switchAccount(e.target.value);
 $('#addTradeBtn').onclick = () => manualTradeModal();
 
 (async function init() {
@@ -1289,13 +1539,14 @@ $('#addTradeBtn').onclick = () => manualTradeModal();
   try {
     await Backend.init();
     const [settings, trades, live, sync] = await Promise.all([api('/api/settings'), api('/api/trades'), api('/api/live'), api('/api/sync')]);
-    S.settings = settings; S.trades = trades; S.positions = live.positions; S.wallet = live.wallet; S.drafts = live.drafts; S.conn = live.conn; S.sync = sync;
+    S.settings = settings; S.allTrades = trades; S.allPositions = live.positions; S.allOrders = live.orders || []; S.wallets = live.wallets || {}; S.conns = live.conns || {}; S.drafts = live.drafts; S.sync = sync;
+    applyAccount();
   } catch (e) { toast('Nie można połączyć z serwerem', e.message, 'err', 10000); }
   if (!S.settings.hasKeys && !location.hash) location.hash = '#/settings';
   route();
   updateTopbar();
   connectStream();
-  setInterval(updateTopbar, 30000);
+  setInterval(() => { updateTopbar(); if (currentView === 'eval') updateEvalLive(); }, 30000);
   if (S.trades.length > 20 && Date.now() - (Backend.lastBackup || 0) > 14 * DAY) {
     setTimeout(() => toast('Zrób kopię zapasową', 'Dane są tylko w tej przeglądarce. Pobierz backup (zajmie chwilę).', '', 12000, { label: '⬇ Pobierz backup', fn: () => Backend.backup() }), 4000);
   }

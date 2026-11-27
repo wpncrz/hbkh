@@ -294,3 +294,19 @@ details.more > summary:hover { color: var(--text); }
   .tbl-trades td, .tbl-trades th { padding: 9px 6px; }
 }
 .orders-box .tbl td { padding: 6px 8px; }
+
+/* ---------- konta / eval ---------- */
+.acc-sel { width: auto; max-width: 190px; padding: 6px 10px; font-weight: 600; }
+.acc-list { display: flex; flex-direction: column; gap: 8px; }
+.acc-item { display: flex; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg2); }
+.eval-strip a { display: flex; gap: 14px; font-size: 12px; color: var(--muted); padding: 6px 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--panel); white-space: nowrap; }
+.eval-strip a:hover { border-color: var(--accent); }
+.eval-strip b { font-family: var(--mono); }
+.ev-big { font-size: 30px; font-weight: 700; letter-spacing: -.02em; }
+.ev-card .ev-l { font-size: 13px; color: var(--muted); font-weight: 600; }
+.ev-card .ev-v { font-size: 24px; font-weight: 700; margin: 6px 0 10px; }
+.ev-card .ev-s { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.5; }
+.ebar { height: 10px; border-radius: 5px; background: var(--bg2); border: 1px solid var(--line); overflow: hidden; position: relative; }
+.ebar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; transition: width .4s; }
+@media (max-width: 1100px) { .eval-strip span:nth-child(3) { display: none; } }
+@media (max-width: 800px) { .eval-strip { order: 5; width: 100%; } .eval-strip a { justify-content: space-between; } .eval-strip span:nth-child(3) { display: inline; } }
