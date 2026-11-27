@@ -86,6 +86,7 @@ const S = {
   trades: [],
   settings: {},
   positions: [],
+  orders: [],
   wallet: null,
   drafts: {},
   conn: {},
@@ -184,7 +185,7 @@ function groupStats(trades, keyFn) {
 }
 
 // ====================== routing ======================
-const VIEWS = { dashboard: 'Dashboard', live: 'Pozycje live', journal: 'Dziennik', calendar: 'Kalendarz', stats: 'Statystyki', settings: 'Ustawienia' };
+const VIEWS = { dashboard: 'Dashboard', live: 'Pozycje live', chart: 'Wykres', journal: 'Dziennik', calendar: 'Kalendarz', stats: 'Statystyki', settings: 'Ustawienia' };
 let currentView = '';
 let viewCleanup = [];
 function route() {
@@ -196,10 +197,10 @@ function route() {
   $('#pageTitle').textContent = VIEWS[view];
   const el = $('#view');
   el.innerHTML = '';
-  ({ dashboard: renderDashboard, live: renderLive, journal: renderJournal, calendar: renderCalendar, stats: renderStats, settings: renderSettings })[view](el, arg);
+  ({ dashboard: renderDashboard, live: renderLive, chart: renderChartView, journal: renderJournal, calendar: renderCalendar, stats: renderStats, settings: renderSettings })[view](el, arg);
 }
 window.addEventListener('hashchange', route);
-function rerender() { if (currentView && currentView !== 'settings' && currentView !== 'live') route(); }
+function rerender() { if (currentView && !['settings', 'live', 'chart'].includes(currentView)) route(); }
 
 function periodSeg(onChange) {
   const opts = [['today', 'Dziś'], ['7d', '7D'], ['30d', '30D'], ['90d', '90D'], ['ytd', 'YTD'], ['all', 'Wszystko']];
@@ -783,20 +784,19 @@ function buildPosCard(box, p) {
   const exp = card.querySelector('[data-exp]');
   const open = () => {
     card.classList.add('open'); exp.classList.remove('hidden');
-    exp.innerHTML = `<div data-chart></div><div class="tp-body"><div data-jform>${journalFormHTML(d, true)}</div><div><div class="tp-label">Zdjęcia</div>${shotsHTML()}</div></div>`;
+    exp.innerHTML = `<div data-chart></div><div data-orders></div><div class="tp-body"><div data-jform>${journalFormHTML(d, true)}</div><div><div class="tp-label">Zdjęcia</div>${shotsHTML()}</div></div>`;
     const cur = () => S.positions.find((x) => x.key === p.key) || p;
     const save = (patch) => api('/api/drafts/' + encodeURIComponent(p.key), { method: 'PUT', body: patch });
     const form = bindJournalForm(exp.querySelector('[data-jform]'), d, save);
     const shots = bindShots(exp, d, 'draft', p.key);
-    const chart = TradeChart(exp.querySelector('[data-chart]'), d, {
-      mode: 'live', category: p.category, symbol: p.symbol,
-      levels: () => { const c = cur(); return { entry: c.entryPrice, sl: d.stopLoss, slAuto: c.stopLoss, tp: d.takeProfit, tpAuto: c.takeProfit, inv: d.invalidation }; },
-      onLevel: (f, v, preview) => form.setLevel(f, v, preview),
+    const chart = TradeChart(exp.querySelector('[data-chart]'), d, liveChartOpts({
+      symbol: p.symbol, category: p.category, o: d,
+      saveLevel: (f, v) => form.setLevel(f, v, false),
       onDrawings: (list) => save({ drawings: list }),
       onSnapshot: (file) => shots.upload([file], 'auto'),
-      title: () => `${p.symbol} ${p.side} · plan · ${fmtDate(Date.now())}`,
-    });
-    liveCharts[p.key] = () => { chart.destroy(); exp._cleanupPaste && exp._cleanupPaste(); };
+    }));
+    const ob = registerOrderBox(exp.querySelector('[data-orders]'), p.symbol, p.category);
+    liveCharts[p.key] = () => { chart.destroy(); ob(); exp._cleanupPaste && exp._cleanupPaste(); };
   };
   const close = () => {
     card.classList.remove('open'); exp.classList.add('hidden');
@@ -808,6 +808,109 @@ function buildPosCard(box, p) {
     store.set('openPos', [...openPos]);
   };
   if (openPos.has(p.key) || S.positions.length === 1) open();
+}
+
+// ====================== wykres live: wspólne opcje + zlecenia ======================
+function posFor(symbol, category) { return S.positions.find((x) => x.symbol === symbol && x.category === category); }
+function liveChartOpts({ symbol, category, o, saveLevel, onDrawings, onSnapshot }) {
+  const trading = () => !!S.settings.tradingEnabled;
+  return {
+    mode: 'live', category, symbol,
+    levels: () => {
+      const c = posFor(symbol, category);
+      if (!c) return { sl: o.stopLoss, tp: o.takeProfit, inv: o.invalidation };
+      return trading()
+        ? { entry: c.entryPrice, sl: c.stopLoss || o.stopLoss, tp: c.takeProfit || o.takeProfit, inv: o.invalidation, liq: c.liqPrice }
+        : { entry: c.entryPrice, sl: o.stopLoss, slAuto: c.stopLoss, tp: o.takeProfit, tpAuto: c.takeProfit, inv: o.invalidation, liq: c.liqPrice };
+    },
+    orders: () => S.orders.filter((x) => x.symbol === symbol && x.category === category),
+    executions: (from) => api(`/api/executions?symbol=${encodeURIComponent(symbol)}&category=${category}&from=${Math.floor(from)}`),
+    onLevel: async (f, v) => {
+      saveLevel(f, v);
+      const c = posFor(symbol, category);
+      if (!c || !trading() || (f !== 'stopLoss' && f !== 'takeProfit')) return;
+      const name = f === 'stopLoss' ? 'Stop loss' : 'Take profit';
+      if (!confirm(`Ustawić ${name} na Bybit na ${fmtPrice(v)}?\n\n${symbol} ${c.side} ${fmtQty(c.size)} @ ${fmtPrice(c.entryPrice)}`)) return;
+      try { await api('/api/trade/tpsl', { method: 'POST', body: { category, symbol, positionIdx: c.positionIdx, [f]: v } }); toast(`✓ ${name} ustawiony na Bybit`, fmtPrice(v), 'ok'); }
+      catch (e) { toast('Bybit odrzucił zmianę', e.message, 'err', 9000); }
+    },
+    onOrderMove: async (od, price) => {
+      if (!trading()) { toast('Przesuwanie zleceń jest wyłączone', 'Włącz „Zarządzanie z wykresu” w Ustawieniach.', 'err'); return; }
+      if (!confirm(`Przesunąć zlecenie ${od.side} ${fmtQty(od.qty)} na ${fmtPrice(price)}?`)) return;
+      try { await api('/api/trade/amend', { method: 'POST', body: { category, symbol, orderId: od.id, ...(od.trigger ? { triggerPrice: price } : { price }) } }); toast('✓ Zlecenie przesunięte', fmtPrice(price), 'ok'); }
+      catch (e) { toast('Bybit odrzucił zmianę', e.message, 'err', 9000); }
+    },
+    onDrawings, onSnapshot,
+    title: () => `${symbol} · ${fmtDate(Date.now())}`,
+  };
+}
+const orderBoxes = new Set();
+function registerOrderBox(el, symbol, category) {
+  const entry = { el, symbol, category };
+  orderBoxes.add(entry);
+  drawOrderBox(entry);
+  return () => orderBoxes.delete(entry);
+}
+function redrawOrderBoxes() { for (const b of [...orderBoxes]) { if (!b.el.isConnected) orderBoxes.delete(b); else drawOrderBox(b); } }
+function drawOrderBox({ el, symbol, category }) {
+  const trading = !!S.settings.tradingEnabled;
+  const list = S.orders.filter((x) => x.symbol === symbol && x.category === category);
+  const pos = posFor(symbol, category);
+  el.className = 'orders-box';
+  el.innerHTML = (list.length ? `<table class="tbl"><tbody>${list.map((o) => `<tr style="cursor:default">
+      <td><span class="pill ${o.side === 'Buy' ? 'long' : 'short'}">${o.side}</span> <span class="muted">${o.trigger ? esc(o.stopType || 'Stop') : esc(o.type)}${o.reduceOnly ? ' · reduce' : ''}</span></td>
+      <td class="r num">${fmtQty(o.qty)}</td><td class="r num">@ ${fmtPrice(o.trigger || o.price)}</td>
+      <td class="r">${trading ? `<button class="btn sm ghost danger" data-cancel="${esc(o.id)}">Anuluj</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '') +
+    `<div class="row" style="margin-top:6px">${pos && trading ? `<button class="btn sm danger" data-closepos>Zamknij pozycję (market)</button>` : ''}
+      <span class="hint">${trading ? 'Przeciągnij linię SL/TP albo zlecenia na wykresie, żeby zmienić je na Bybit (z potwierdzeniem).' : 'Linie na wykresie zmieniają tylko dziennik. Żeby zmieniać SL/TP i zlecenia na Bybit z wykresu, włącz to w <a href="#/settings">Ustawieniach</a>.'}</span></div>`;
+  el.querySelectorAll('[data-cancel]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Anulować zlecenie na Bybit?')) return;
+    try { await api('/api/trade/cancel', { method: 'POST', body: { category, symbol, orderId: b.dataset.cancel } }); toast('✓ Zlecenie anulowane', '', 'ok'); } catch (e) { toast('Błąd', e.message, 'err', 8000); }
+  });
+  const cp = el.querySelector('[data-closepos]');
+  if (cp) cp.onclick = async () => {
+    const c = posFor(symbol, category);
+    if (!c || !confirm(`Zamknąć CAŁĄ pozycję ${symbol} ${c.side} ${fmtQty(c.size)} po cenie rynkowej?`)) return;
+    try { await api('/api/trade/close', { method: 'POST', body: { category, symbol, side: c.side, qty: c.size, positionIdx: c.positionIdx } }); toast('✓ Wysłano zamknięcie pozycji', '', 'ok'); } catch (e) { toast('Błąd', e.message, 'err', 8000); }
+  };
+}
+
+// ====================== widok: Wykres (dowolny symbol) ======================
+let chartViewSym = null;
+function updateChartPos() {
+  const el = $('#chPos'); if (!el || !chartViewSym) return;
+  const c = posFor(chartViewSym, 'linear');
+  el.innerHTML = c ? `<span class="pill ${c.side.toLowerCase()}">${c.side} ${fmtQty(c.size)}</span> @ ${fmtPrice(c.entryPrice)} · uPnL <b class="num ${cls(c.unrealisedPnl)}">${fmtMoney(c.unrealisedPnl)}</b>` : '<span class="dim">brak otwartej pozycji</span>';
+  $$('#chQuick button').forEach((b) => b.classList.toggle('on', b.dataset.s === chartViewSym));
+}
+async function renderChartView(el, arg) {
+  const sym = String(arg || store.get('chartSym', '') || S.positions[0]?.symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  chartViewSym = sym;
+  store.set('chartSym', sym);
+  const syms = [...new Set([...S.positions.map((p) => p.symbol), ...S.trades.slice().sort((a, b) => b.closedAt - a.closedAt).map((t) => t.symbol), 'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'])].slice(0, 40);
+  el.innerHTML = `<div class="row" style="margin-bottom:12px">
+      <input type="text" id="chSym" list="chSyms" value="${esc(sym)}" style="width:150px;text-transform:uppercase" placeholder="np. BTCUSDT">
+      <datalist id="chSyms">${syms.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+      <div class="seg" id="chQuick">${[...new Set(S.positions.map((p) => p.symbol))].map((x) => `<button data-s="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <span id="chPos" style="margin-left:auto;font-size:13px"></span>
+    </div>
+    <div class="card" style="padding:12px"><div data-chart></div><div data-orders style="margin-top:8px"></div></div>`;
+  const go = (x) => { x = String(x || '').toUpperCase().trim(); if (x && x !== chartViewSym) location.hash = '#/chart/' + x; };
+  $('#chSym').onchange = (e) => go(e.target.value);
+  $('#chSym').onkeydown = (e) => { if (e.key === 'Enter') go(e.target.value); };
+  $('#chQuick').onclick = (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.s); };
+  updateChartPos();
+  const layout = await api('/api/layouts/' + sym);
+  if (chartViewSym !== sym || !el.isConnected) return;
+  const saveLayout = (patch) => api('/api/layouts/' + sym, { method: 'PUT', body: patch });
+  const chart = TradeChart(el.querySelector('[data-chart]'), Object.assign(layout, { id: 'chart_' + sym }), liveChartOpts({
+    symbol: sym, category: 'linear', o: layout,
+    saveLevel: (f, v) => { layout[f] = v; saveLayout({ [f]: v }); },
+    onDrawings: (list) => saveLayout({ drawings: list }),
+    onSnapshot: (file) => { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); },
+  }));
+  const ob = registerOrderBox(el.querySelector('[data-orders]'), sym, 'linear');
+  viewCleanup.push(() => { chart.destroy(); ob(); });
 }
 
 // ====================== calendar ======================
@@ -985,6 +1088,12 @@ function renderSettings(el) {
           </details>
         </div>
       </div>
+      <div class="card settings-section"><h3>Zarządzanie z wykresu</h3>
+        <div class="grid" style="gap:10px">
+          <label class="toggle"><input type="checkbox" id="tradingEnabled" ${s.tradingEnabled ? 'checked' : ''}> Zmieniaj SL/TP i zlecenia na Bybit z wykresu</label>
+          <div class="hint">Gdy włączone, przeciągnięcie linii SL/TP albo zlecenia na wykresie (po potwierdzeniu) zmienia je na Bybit. Do tego dochodzi anulowanie zleceń i zamknięcie pozycji. Wymaga klucza <b>„Odczyt i zapis”</b> (Kontrakt: Zlecenia + Pozycje). Do konta CFT zrób <b>osobny</b> klucz – nie zmieniaj tego, który podałeś CFT. Otwierać nowych pozycji stąd nie można.</div>
+        </div>
+      </div>
       <div class="card settings-section"><h3>Automatyzacja</h3>
         <div class="grid" style="gap:12px">
           <label class="toggle"><input type="checkbox" id="liveTracking" ${s.liveTracking ? 'checked' : ''}> Śledź pozycje na żywo (WebSocket)</label>
@@ -1063,6 +1172,10 @@ function renderSettings(el) {
   $('#demoBtn').onclick = async () => { Backend.hasDemo ? Backend.clearDemo() : Backend.loadDemo(); await loadTrades(); route(); toast(Backend.hasDemo ? 'Wczytano dane demo' : 'Usunięto dane demo', '', 'ok'); };
   const ck = $('#clearKeys'); if (ck) ck.onclick = async () => { if (confirm('Usunąć zapisane klucze API?')) { await saveSettings({ clearKeys: true }, 'Usunięto klucze'); route(); } };
   $('#saveAuto').onclick = () => saveSettings({ liveTracking: $('#liveTracking').checked, mergePartials: $('#mergePartials').checked, notifications: $('#notifications').checked, autoSyncMinutes: Number($('#autoSyncMinutes').value), historyDays: Number($('#historyDays').value) });
+  $('#tradingEnabled').onchange = async (e) => {
+    if (e.target.checked && !confirm('Włączyć zmienianie SL/TP i zleceń na Bybit z wykresu? Każda zmiana i tak wymaga potwierdzenia.')) { e.target.checked = false; return; }
+    await saveSettings({ tradingEnabled: e.target.checked }, e.target.checked ? 'Włączono zarządzanie z wykresu' : 'Wyłączono zarządzanie z wykresu');
+  };
   $('#notifications').onchange = (e) => { if (e.target.checked && 'Notification' in window) Notification.requestPermission(); };
   $('#fullSync').onclick = () => startSync(true);
   $('#recompute').onclick = async () => { const r = await api('/api/recompute', { method: 'POST' }); toast('Przeliczono', `${r.updated} trejdów zaktualizowanych`, 'ok'); await loadTrades(); };
@@ -1118,7 +1231,7 @@ function connectStream() {
   Backend.subscribe((m) => {
     switch (m.type) {
       case 'hello':
-        S.positions = m.data.positions; S.wallet = m.data.wallet; S.conn = m.data.conn; S.sync = { ...S.sync, ...m.data.sync };
+        S.positions = m.data.positions; S.orders = m.data.orders || []; S.wallet = m.data.wallet; S.conn = m.data.conn; S.sync = { ...S.sync, ...m.data.sync };
         updateTopbar(); if (currentView === 'live') liveUpdate();
         break;
       case 'positions':
@@ -1127,7 +1240,10 @@ function connectStream() {
           api('/api/live').then((l) => { for (const [k, d] of Object.entries(l.drafts)) if (!S.drafts[k]?.openedAt) S.drafts[k] = d; if (currentView === 'live') { liveBuilt = ''; liveUpdate(); } }).catch(() => {});
         }
         if (currentView === 'live') liveUpdate(); else { updateTopbar(); renderDashPositions(); }
+        redrawOrderBoxes();
+        if (currentView === 'chart') updateChartPos();
         break;
+      case 'orders': S.orders = m.data; redrawOrderBoxes(); break;
       case 'wallet': S.wallet = m.data; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
       case 'conn': S.conn = m.data; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
       case 'execution':

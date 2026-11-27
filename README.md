@@ -48,6 +48,9 @@ Bybit nie pozwala stronom internetowym wołać swojego REST API (blokada CORS). 
 | TradingView | druga zakładka: oficjalny wykres TradingView z pełnym paskiem narzędzi (snapshot 📷 → wklej link w Zdjęcia) |
 | Zdjęcia | 📸 zapis wykresu, **Ctrl+V** wkleja screena, link TradingView `tradingview.com/x/...` |
 | Powiadomienia | o zamknięciu pozycji |
+| Zakładka **Wykres** | dowolny symbol z Twoją pozycją, SL/TP, likwidacją, otwartymi zleceniami i strzałkami wejść/wyjść – jak TradingView podpięty do brokera |
+| Zarządzanie z wykresu (opcja) | przeciągnij SL/TP/zlecenie → zmiana na Bybit po potwierdzeniu; anulowanie zleceń, zamknięcie pozycji. Wymaga klucza „Odczyt i zapis” |
+| Eksport do TradingView | przycisk ⛰ na pasku narzędzi kopiuje skrypt Pine z poziomami i rysunkami → wklejasz w Pine Editor |
 
 Aplikacja śledzi pozycje tylko wtedy, gdy jest otwarta. Wszystko, co zamkniesz w międzyczasie, pobierze się przy następnym uruchomieniu.
 

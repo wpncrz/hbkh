@@ -293,3 +293,4 @@ details.more > summary:hover { color: var(--text); }
   .tbl-trades th:last-child, .tbl-trades td:last-child .icons { display: none; }
   .tbl-trades td, .tbl-trades th { padding: 9px 6px; }
 }
+.orders-box .tbl td { padding: 6px 8px; }

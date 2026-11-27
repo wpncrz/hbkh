@@ -55,6 +55,7 @@ function TradeChart(root, o, opts) {
         <button data-act="del" title="Usuń zaznaczony rysunek (Delete)"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" stroke="currentColor" stroke-width="1.8" fill="none"/></svg></button>
         <button data-act="clear" title="Usuń wszystkie rysunki"><svg viewBox="0 0 24 24"><path d="M4 4l16 16M20 4L4 20" stroke="currentColor" stroke-width="1.8"/></svg></button>
         <button data-act="fit" title="Dopasuj widok"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="1.8" fill="none"/></svg></button>
+        <button data-act="pine" title="Kopiuj poziomy i rysunki do TradingView (skrypt Pine)"><svg viewBox="0 0 24 24"><path d="M3 17l5-9 4 6 3-4 6 7z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linejoin="round"/></svg></button>
         <button data-act="snap" title="Zapisz wykres jako zdjęcie"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z" stroke="currentColor" stroke-width="1.8" fill="none"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="1.8" fill="none"/></svg></button>
       </div>
       <div class="tc-own" data-own><div class="tc-chart" data-chart></div><canvas class="tc-ov" data-ov></canvas></div>
@@ -78,11 +79,29 @@ function TradeChart(root, o, opts) {
     sl: { color: cssVar('--red'), title: 'SL', style: 0, drag: 'stopLoss' },
     tp: { color: cssVar('--green'), title: 'TP', style: 0, drag: 'takeProfit' },
     inv: { color: '#f97316', title: 'Inwalidacja', style: 2, drag: 'invalidation' },
+    liq: { color: '#e11d48', title: 'Likwidacja', style: 1, drag: false },
   };
+  const orderLines = {};
+  function syncOrders() {
+    const list = opts.orders ? opts.orders() : [];
+    const seen = new Set();
+    for (const od of list) {
+      seen.add(od.id);
+      let price = od.trigger || od.price;
+      if (drag?.kind === 'order' && drag.id === od.id && drag.price) price = drag.price;
+      if (!price) continue;
+      const title = `${od.trigger ? (od.stopType || 'Stop').replace('Partial', '') : 'Limit'} ${od.side === 'Buy' ? 'Buy' : 'Sell'} ${fmtQty(od.qty)}`;
+      const l = orderLines[od.id];
+      if (!l) orderLines[od.id] = { od, price, title, line: candles.createPriceLine({ price, color: od.side === 'Buy' ? '#38bdf8' : '#c084fc', lineWidth: 1, lineStyle: 1, axisLabelVisible: true, title }) };
+      else { l.od = od; if (l.price !== price || l.title !== title) { l.price = price; l.title = title; l.line.applyOptions({ price, title }); } }
+    }
+    for (const id of Object.keys(orderLines)) if (!seen.has(id)) { candles.removePriceLine(orderLines[id].line); delete orderLines[id]; }
+  }
   function syncLevels() {
     const lv = opts.levels();
     for (const [k, def] of Object.entries(LEVELS)) {
-      const price = Number(lv[k] || (k === 'sl' ? lv.slAuto : k === 'tp' ? lv.tpAuto : 0)) || 0;
+      let price = Number(lv[k] || (k === 'sl' ? lv.slAuto : k === 'tp' ? lv.tpAuto : 0)) || 0;
+      if (drag?.kind === 'level' && drag.key === k && drag.price) price = drag.price;
       const l = lines[k];
       if (!price) { if (l) { candles.removePriceLine(l.line); delete lines[k]; } continue; }
       if (!l) lines[k] = { price, line: candles.createPriceLine({ price, color: def.color, lineWidth: k === 'entry' ? 1 : 2, lineStyle: def.style, axisLabelVisible: true, title: def.title }) };
@@ -221,6 +240,7 @@ function TradeChart(root, o, opts) {
     if (destroyed) return;
     if (!root.isConnected) { destroy(); return; }
     syncLevels();
+    syncOrders();
     render();
     raf = requestAnimationFrame(loop);
   }
@@ -266,6 +286,10 @@ function TradeChart(root, o, opts) {
       if (!def.drag || !lines[k]) continue;
       const ly = pToY(lines[k].price);
       if (ly !== null && Math.abs(ly - y) < 6) return { kind: 'level', key: k, field: def.drag };
+    }
+    if (opts.onOrderMove) for (const [id, l] of Object.entries(orderLines)) {
+      const ly = pToY(l.price);
+      if (ly !== null && Math.abs(ly - y) < 6) return { kind: 'order', id, od: l.od };
     }
     return null;
   }
@@ -319,7 +343,8 @@ function TradeChart(root, o, opts) {
     const hh = hit(x, y);
     if (!hh) { if (selected) { selected = null; } return; }
     e.preventDefault(); e.stopPropagation(); lock(true);
-    if (hh.kind === 'level') { drag = { kind: 'level', field: hh.field, key: hh.key }; return; }
+    if (hh.kind === 'level') { drag = { kind: 'level', field: hh.field, key: hh.key, price: null }; return; }
+    if (hh.kind === 'order') { drag = { kind: 'order', id: hh.id, od: hh.od, price: null }; return; }
     selected = hh.d;
     drag = { kind: hh.kind, i: hh.i, start: ptAt(x, y), orig: hh.d.pts.map((p) => ({ ...p })), sx: x, sy: y, moved: false };
   }
@@ -329,18 +354,14 @@ function TradeChart(root, o, opts) {
       if (pending) { const pt = ptAt(x, y); if (pt.t !== null && pt.p !== null) pending.pts[1] = pt; return; }
       if (tool === 'cursor') {
         const hh = x < pane().w && y < pane().h ? hit(x, y) : null;
-        host.style.cursor = !hh ? '' : hh.kind === 'level' ? 'ns-resize' : hh.kind === 'handle' ? 'grab' : 'move';
+        host.style.cursor = !hh ? '' : hh.kind === 'level' || hh.kind === 'order' ? 'ns-resize' : hh.kind === 'handle' ? 'grab' : 'move';
       }
       return;
     }
     const pt = ptAt(x, y);
     if (pt.p === null) return;
     if (drag.kind === 'create') { if (pt.t !== null) pending.pts[1] = pt; return; }
-    if (drag.kind === 'level') {
-      const price = +pt.p.toPrecision(8);
-      opts.onLevel(drag.field, price, true);
-      return;
-    }
+    if (drag.kind === 'level' || drag.kind === 'order') { drag.price = +pt.p.toPrecision(8); return; }
     drag.moved = true;
     const d = selected;
     if (drag.kind === 'handle') { d.pts[drag.i] = drag.i === 2 ? { ...d.pts[2], p: pt.p } : (pt.t !== null ? pt : { ...d.pts[drag.i], p: pt.p }); return; }
@@ -354,9 +375,9 @@ function TradeChart(root, o, opts) {
       if (Math.hypot(x - drag.sx, y - drag.sy) > 6) finishPending();
       // inaczej: czekamy na drugie kliknięcie
     } else if (drag.kind === 'level') {
-      const lv = opts.levels();
-      const v = { stopLoss: lv.sl, takeProfit: lv.tp, invalidation: lv.inv }[drag.field];
-      opts.onLevel(drag.field, v, false);
+      if (drag.price) opts.onLevel(drag.field, drag.price, false);
+    } else if (drag.kind === 'order') {
+      if (drag.price) opts.onOrderMove(drag.od, drag.price);
     } else if (drag.moved) saveDrawings();
     drag = null;
     lock(false);
@@ -404,6 +425,11 @@ function TradeChart(root, o, opts) {
     c.fillText(opts.title ? opts.title() : opts.symbol, 12 * scale, 27 * scale);
     out.toBlob((blob) => opts.onSnapshot(new File([blob], `${opts.symbol}_${iv}.png`, { type: 'image/png' })), 'image/png');
   };
+  root.querySelector('[data-act="pine"]').onclick = async () => {
+    const code = pineScript(opts.symbol, opts.levels(), o.drawings, opts.orders ? opts.orders() : []);
+    try { await navigator.clipboard.writeText(code); toast('Skopiowano skrypt do TradingView', 'TradingView → Pine Editor → wklej (Ctrl+V) → „Dodaj do wykresu”. Otwórz wykres BYBIT:' + opts.symbol + '.P', 'ok', 9000); }
+    catch { const w = window.open('', '_blank'); if (w) { w.document.body.innerText = code; } }
+  };
   const ivBox = $r('[data-ivs]');
   const drawIvs = () => ivBox.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.k === iv));
   ivBox.onclick = (e) => { const k = e.target.dataset.k; if (k) { iv = k; store.set(ivKey, iv); drawIvs(); load(true); if (tvWidget) mountTv(); } };
@@ -436,6 +462,16 @@ function TradeChart(root, o, opts) {
         for (const f of fills) mk.push({ time: snap(f.time), position: isLong ? 'aboveBar' : 'belowBar', color: f.pnl >= 0 ? cssVar('--green') : cssVar('--red'), shape: isLong ? 'arrowDown' : 'arrowUp', text: 'EXIT' });
         mk.sort((a, b) => a.time - b.time);
         candles.setMarkers(mk);
+      }
+      if (opts.mode === 'live' && opts.executions) {
+        try {
+          const ex = await opts.executions(localToMs(bars[0].time));
+          const snap = (ms) => { const s2 = localSec(ms); let best = bars[0].time; for (const k of bars) if (k.time <= s2) best = k.time; return best; };
+          const mk = ex.map((e) => ({ time: snap(e.time), position: e.side === 'Buy' ? 'belowBar' : 'aboveBar', color: e.side === 'Buy' ? '#22c55e' : '#f43f5e', shape: e.side === 'Buy' ? 'arrowUp' : 'arrowDown', text: `${e.side === 'Buy' ? 'B' : 'S'} ${fmtQty(e.qty)}` }));
+          const merged = [];
+          for (const m2 of mk.sort((a2, b2) => a2.time - b2.time)) { const last = merged[merged.length - 1]; if (last && last.time === m2.time && last.shape === m2.shape) continue; merged.push(m2); }
+          candles.setMarkers(merged);
+        } catch {}
       }
       if (fit) {
         if (opts.mode === 'live') ts().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 15 });
@@ -497,3 +533,53 @@ function TradeChart(root, o, opts) {
 }
 let activeChart = null;
 const uid = () => Math.random().toString(36).slice(2, 10);
+
+// ---------- eksport do TradingView (Pine Script v5) ----------
+function pineScript(symbol, lv, drawings, orders) {
+  const n = (v) => Number(v).toString();
+  const col = (c) => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '#f7a600');
+  const q = (t) => String(t || '').replace(/["\\]/g, ' ').slice(0, 60);
+  const out = [
+    '//@version=5',
+    `indicator("Dziennik: ${symbol} – poziomy", overlay=true, max_lines_count=200, max_boxes_count=50, max_labels_count=50)`,
+    `// Wygenerowano ${new Date().toLocaleString('pl-PL')} – wklej w Pine Editor i kliknij "Dodaj do wykresu".`,
+    '// Najlepiej na wykresie BYBIT:' + symbol + '.P. Po zmianie poziomów wygeneruj skrypt ponownie.',
+  ];
+  const hl = (price, title, color, style = 'hline.style_solid', w = 2) => price && out.push(`hline(${n(price)}, "${title} ${n(price)}", color=${color}, linestyle=${style}, linewidth=${w})`);
+  hl(lv.entry, 'Entry', '#3b82f6', 'hline.style_solid', 1);
+  hl(lv.sl || lv.slAuto, 'SL', '#f43f5e');
+  hl(lv.tp || lv.tpAuto, 'TP', '#22c55e');
+  hl(lv.inv, 'Inwalidacja', '#f97316', 'hline.style_dashed');
+  hl(lv.liq, 'Likwidacja', '#e11d48', 'hline.style_dotted', 1);
+  for (const od of orders || []) hl(od.trigger || od.price, `${od.trigger ? 'Stop' : 'Limit'} ${od.side}`, od.side === 'Buy' ? '#38bdf8' : '#c084fc', 'hline.style_dotted', 1);
+  let i = 0;
+  const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618];
+  for (const d of drawings || []) {
+    i++;
+    const [a, b] = d.pts || [];
+    const c = col(d.color);
+    if (!a) continue;
+    switch (d.type) {
+      case 'hline': hl(a.p, 'Poziom', c, 'hline.style_solid', 1); break;
+      case 'hray': out.push(`var r${i} = line.new(${Math.round(a.t)}, ${n(a.p)}, ${Math.round(a.t) + 60000}, ${n(a.p)}, xloc=xloc.bar_time, extend=extend.right, color=${c}, width=1)`); break;
+      case 'trend': case 'ray': out.push(`var t${i} = line.new(${Math.round(a.t)}, ${n(a.p)}, ${Math.round(b.t)}, ${n(b.p)}, xloc=xloc.bar_time, extend=${d.type === 'ray' ? 'extend.right' : 'extend.none'}, color=${c}, width=2)`); break;
+      case 'rect': out.push(`var b${i} = box.new(${Math.round(Math.min(a.t, b.t))}, ${n(Math.max(a.p, b.p))}, ${Math.round(Math.max(a.t, b.t))}, ${n(Math.min(a.p, b.p))}, xloc=xloc.bar_time, border_color=${c}, bgcolor=color.new(${c}, 85))`); break;
+      case 'fib':
+        FIB.forEach((lvl, k) => {
+          const p = b.p + (a.p - b.p) * lvl;
+          out.push(`var f${i}_${k} = line.new(${Math.round(Math.min(a.t, b.t))}, ${n(+p.toPrecision(10))}, ${Math.round(Math.max(a.t, b.t))}, ${n(+p.toPrecision(10))}, xloc=xloc.bar_time, extend=extend.right, color=color.new(${c}, ${lvl === 0 || lvl === 1 ? 0 : 40}), width=1)`);
+          out.push(`var fl${i}_${k} = label.new(${Math.round(Math.min(a.t, b.t))}, ${n(+p.toPrecision(10))}, "${lvl}", xloc=xloc.bar_time, style=label.style_none, textcolor=${c}, size=size.small)`);
+        });
+        break;
+      case 'long': case 'short': {
+        const st = d.pts[2] || { p: a.p - (b.p - a.p) / 2 };
+        const t1 = Math.round(Math.min(a.t, b.t)), t2 = Math.round(Math.max(a.t, b.t));
+        out.push(`var pt${i} = box.new(${t1}, ${n(Math.max(a.p, b.p))}, ${t2}, ${n(Math.min(a.p, b.p))}, xloc=xloc.bar_time, border_color=#22c55e, bgcolor=color.new(#22c55e, 80))`);
+        out.push(`var ps${i} = box.new(${t1}, ${n(Math.max(a.p, st.p))}, ${t2}, ${n(Math.min(a.p, st.p))}, xloc=xloc.bar_time, border_color=#f43f5e, bgcolor=color.new(#f43f5e, 80))`);
+        break;
+      }
+      case 'text': out.push(`var l${i} = label.new(${Math.round(a.t)}, ${n(a.p)}, "${q(d.text)}", xloc=xloc.bar_time, style=label.style_label_left, color=color.new(#000000, 100), textcolor=${c})`); break;
+    }
+  }
+  return out.join('\n') + '\n';
+}

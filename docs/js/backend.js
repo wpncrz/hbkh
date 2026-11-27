@@ -6,7 +6,7 @@ const Backend = (() => {
   const DEFAULT_SETTINGS = {
     apiKey: '', apiSecret: '', network: 'mainnet', customRestUrl: '', proxyUrl: '',
     categories: ['linear'], autoSyncMinutes: 5, liveTracking: true, mergePartials: true, historyDays: 730,
-    startBalance: 0, currency: 'USDT', notifications: true,
+    startBalance: 0, currency: 'USDT', notifications: true, tradingEnabled: false,
     setups: ['Breakout', 'Retest', 'Range', 'Trend continuation', 'Reversal', 'Liquidity sweep', 'News'],
     mistakes: ['FOMO', 'Za duża pozycja', 'Brak SL', 'Przesunięty SL', 'Za wczesne wyjście', 'Revenge trade', 'Overtrading', 'Wejście bez planu'],
     emotions: ['Spokój', 'Pewność', 'Strach', 'Chciwość', 'Frustracja', 'Nuda', 'Euforia'],
@@ -142,6 +142,29 @@ const Backend = (() => {
       const hints = { 10003: 'Nieprawidłowy klucz API', 10004: 'Błędny podpis – sprawdź API Secret', 10005: 'Klucz nie ma uprawnień (potrzebne: Read-Only, Contract/Unified)', 10010: 'IP nie jest na białej liście klucza – utwórz klucz bez ograniczenia IP' };
       throw new Error(`Bybit ${j.retCode}: ${hints[j.retCode] || j.retMsg}`);
     }
+    return j.result;
+  }
+  let mockPost = null; // tylko do testów
+  async function bybitPost(path, body) {
+    const s = state.settings;
+    if (!s.tradingEnabled) throw new Error('Zarządzanie pozycją z wykresu jest wyłączone – włącz je w Ustawieniach.');
+    if (mockPost) return mockPost(path, body);
+    const t = await detectTransport();
+    if (!t.proxy) throw new Error('Do zmian na Bybit potrzebne jest proxy.');
+    const json = JSON.stringify(body);
+    const ts = String(Date.now() + timeOffset);
+    const headers = {
+      'Content-Type': 'application/json', 'X-Target-Host': ep().host, 'X-BAPI-API-KEY': s.apiKey, 'X-BAPI-TIMESTAMP': ts,
+      'X-BAPI-RECV-WINDOW': '10000', 'X-BAPI-SIGN': await hmac(s.apiSecret, ts + s.apiKey + '10000' + json),
+    };
+    const res = await fetch(t.base + path, { method: 'POST', headers, body: json, signal: AbortSignal.timeout(15000) });
+    let j; try { j = await res.json(); } catch { throw new Error('Proxy nie obsługuje zmian (HTTP ' + res.status + ') – zaktualizuj proxy.'); }
+    if (j.error) throw new Error(j.error + ' – zaktualizuj kod proxy.');
+    if (j.retCode !== 0) {
+      const hints = { 10005: 'klucz nie ma uprawnień do zapisu (potrzebny klucz „Odczyt i zapis”)', 10001: j.retMsg, 34040: 'nic się nie zmieniło', 110017: 'pozycja/ilość nie pasuje (reduce-only)' };
+      throw new Error(`Bybit ${j.retCode}: ${hints[j.retCode] || j.retMsg}`);
+    }
+    setTimeout(restRefresh, 700);
     return j.result;
   }
   async function syncTime() {
@@ -367,7 +390,19 @@ const Backend = (() => {
 
   // ---------------- LIVE (WebSocket) ----------------
   const positions = new Map();
+  const orders = new Map();
   let wallet = null;
+  const pushOrders = () => emit('orders', [...orders.values()]);
+  const HIDDEN_STOP = new Set(['TakeProfit', 'StopLoss', 'TrailingStop']); // TP/SL całej pozycji – rysowane z pozycji
+  const ACTIVE = new Set(['New', 'PartiallyFilled', 'Untriggered']);
+  function normOrder(o, cat) {
+    return { id: o.orderId, category: o.category || cat, symbol: o.symbol, side: o.side, type: o.orderType, price: num(o.price), trigger: num(o.triggerPrice),
+      qty: num(o.qty), filled: num(o.cumExecQty), status: o.orderStatus, stopType: o.stopOrderType || '', reduceOnly: !!o.reduceOnly, positionIdx: o.positionIdx };
+  }
+  function upsertOrder(o, cat) {
+    if (!ACTIVE.has(o.orderStatus) || HIDDEN_STOP.has(o.stopOrderType)) orders.delete(o.orderId);
+    else orders.set(o.orderId, normOrder(o, cat));
+  }
   const conn = { private: 'off', public: 'off', error: null };
   let priv = null, pubs = {}, pubSubs = {}, restT, pingT, reconT, pushT, stopped = true, backoff = 1000;
   const setConn = (p) => { Object.assign(conn, p); emit('conn', conn); };
@@ -428,6 +463,15 @@ const Backend = (() => {
       }
       for (const [k, p] of [...positions]) if (!seen.has(k)) onClosed(p);
       pushPositions();
+      try {
+        const fresh = new Map();
+        for (const cat of s.categories?.length ? s.categories : ['linear']) {
+          const list = await paged('/v5/order/realtime', cat === 'linear' ? { category: cat, settleCoin: 'USDT', limit: 50 } : { category: cat, limit: 50 });
+          for (const o of list) if (ACTIVE.has(o.orderStatus) && !HIDDEN_STOP.has(o.stopOrderType)) fresh.set(o.orderId, normOrder(o, cat));
+        }
+        orders.clear(); for (const [k, v] of fresh) orders.set(k, v);
+        pushOrders();
+      } catch {}
       const w = await walletRest();
       if (w) { wallet = normWallet(w); emit('wallet', wallet); }
     } catch (e) {
@@ -457,13 +501,18 @@ const Backend = (() => {
     ws.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
       if (m.op === 'auth') {
-        if (m.success) { backoff = 1000; setConn({ private: 'live', error: null }); ws.send(JSON.stringify({ op: 'subscribe', args: ['position', 'execution', 'wallet'] })); }
+        if (m.success) { backoff = 1000; setConn({ private: 'live', error: null }); ws.send(JSON.stringify({ op: 'subscribe', args: ['position', 'execution', 'wallet', 'order'] })); }
         else { setConn({ private: 'error', error: 'WebSocket auth: ' + (m.ret_msg || 'odrzucono – sprawdź klucze') }); ws.close(); }
         return;
       }
       if (m.topic === 'position') handlePositions(m.data || []);
       else if (m.topic === 'wallet' && m.data?.[0]) { wallet = normWallet(m.data[0]); emit('wallet', wallet); }
-      else if (m.topic === 'execution') emit('execution', (m.data || []).map((e) => ({ symbol: e.symbol, side: e.side, qty: num(e.execQty), price: num(e.execPrice), type: e.execType, time: num(e.execTime), closedSize: num(e.closedSize) })));
+      else if (m.topic === 'order') { for (const o of m.data || []) upsertOrder(o, o.category); pushOrders(); }
+      else if (m.topic === 'execution') {
+        for (const e of m.data || []) if (e.execId && !executions[e.execId]) executions[e.execId] = { c: e.category || 'linear', s: e.symbol, side: e.side, q: num(e.execQty), p: num(e.execPrice), f: num(e.execFee), t: num(e.execTime), type: e.execType, o: e.orderId };
+        saveExecutions();
+        emit('execution', (m.data || []).map((e) => ({ symbol: e.symbol, side: e.side, qty: num(e.execQty), price: num(e.execPrice), type: e.execType, time: num(e.execTime), closedSize: num(e.closedSize) })));
+      }
     };
     ws.onclose = () => {
       if (priv === ws) priv = null;
@@ -526,6 +575,7 @@ const Backend = (() => {
     for (const k of Object.keys(pubs)) { try { pubs[k].close(); } catch {} delete pubs[k]; }
     pubSubs = {};
     positions.clear();
+    orders.clear();
   }
 
   // ---------------- świece do wykresu ----------------
@@ -594,6 +644,7 @@ const Backend = (() => {
       await syncTime();
       const info = await bybitGet('/v5/user/query-api');
       let w = null; try { w = await walletRest(); } catch {}
+      state.meta.keyReadOnly = info.readOnly === 1; save();
       return { ok: true, transport: t.name, readOnly: info.readOnly === 1, uid: info.userID, expiredAt: info.expiredAt, equity: w ? Number(w.totalEquity) : null };
     }
     if (a === 'proxy' && b === 'test') {
@@ -682,6 +733,39 @@ const Backend = (() => {
       return t.screenshots;
     }
     if (a === 'kline') return kline(q);
+    if (a === 'orders') return [...orders.values()];
+    if (a === 'executions') {
+      const from = Number(q.from || 0);
+      return Object.values(executions).filter((e) => e.s === q.symbol && (!q.category || e.c === q.category) && e.type !== 'Funding' && e.t >= from)
+        .sort((x, y) => x.t - y.t).slice(-300).map((e) => ({ time: e.t, side: e.side, price: e.p, qty: e.q }));
+    }
+    if (a === 'layouts') {
+      state.layouts = state.layouts || {};
+      if (M === 'GET') return b ? (state.layouts[b] || { drawings: [] }) : state.layouts;
+      const l = state.layouts[b] || (state.layouts[b] = { drawings: [] });
+      for (const k of ['drawings', 'invalidation', 'stopLoss', 'takeProfit', 'note']) if (k in body) l[k] = body[k];
+      save();
+      return l;
+    }
+    if (a === 'trade') {
+      const cat = body.category || 'linear';
+      if (b === 'tpsl') {
+        const req = { category: cat, symbol: body.symbol, positionIdx: body.positionIdx ?? 0, tpslMode: 'Full' };
+        if ('stopLoss' in body) req.stopLoss = String(body.stopLoss || 0);
+        if ('takeProfit' in body) req.takeProfit = String(body.takeProfit || 0);
+        return bybitPost('/v5/position/trading-stop', req);
+      }
+      if (b === 'cancel') return bybitPost('/v5/order/cancel', { category: cat, symbol: body.symbol, orderId: body.orderId });
+      if (b === 'amend') {
+        const req = { category: cat, symbol: body.symbol, orderId: body.orderId };
+        if (body.price) req.price = String(body.price);
+        if (body.triggerPrice) req.triggerPrice = String(body.triggerPrice);
+        return bybitPost('/v5/order/amend', req);
+      }
+      if (b === 'close') {
+        return bybitPost('/v5/order/create', { category: cat, symbol: body.symbol, side: body.side === 'Long' ? 'Sell' : 'Buy', orderType: 'Market', qty: String(body.qty), reduceOnly: true, positionIdx: body.positionIdx ?? 0 });
+      }
+    }
     if (a === 'restore') return restore(body);
     throw new Error('Nieznana ścieżka: ' + path);
   }
@@ -770,10 +854,10 @@ const Backend = (() => {
 
   return {
     init, route, exportCsv, backup, restore, loadDemo, clearDemo,
-    subscribe: (fn) => { listeners.add(fn); fn({ type: 'hello', data: clone({ positions: [...positions.values()], wallet, conn, sync }) }); return () => listeners.delete(fn); },
+    subscribe: (fn) => { listeners.add(fn); fn({ type: 'hello', data: clone({ positions: [...positions.values()], orders: [...orders.values()], wallet, conn, sync }) }); return () => listeners.delete(fn); },
     get lastBackup() { return state.meta.lastBackup; },
     get hasDemo() { return state.trades.some((t) => t.source === 'demo'); },
     // do testów
-    _test: { setMock: (f) => { mockGet = f; }, get state() { return state; }, handlePositions },
+    _test: { setMock: (f) => { mockGet = f; }, setMockPost: (f) => { mockPost = f; }, upsertOrder: (o) => { upsertOrder(o, 'linear'); pushOrders(); }, get state() { return state; }, handlePositions },
   };
 })();
