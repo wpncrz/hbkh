@@ -70,8 +70,9 @@ function toast(title, body = '', kind = '', ms = 4500, action) {
     b.onclick = () => { action.fn(); el.remove(); };
     el.appendChild(b);
   }
+  el.style.setProperty('--t', ms + 'ms');
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), ms);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, ms);
 }
 
 const ICON = {
@@ -207,27 +208,31 @@ function groupStats(trades, keyFn) {
 }
 
 // ====================== routing ======================
-const VIEWS = { dashboard: 'Dashboard', eval: 'Eval', live: 'Pozycje live', chart: 'Wykres', journal: 'Dziennik', calendar: 'Kalendarz', stats: 'Statystyki', settings: 'Ustawienia' };
+const VIEWS = { now: 'Teraz', journal: 'Dziennik', results: 'Wyniki', chart: 'Wykres', settings: 'Ustawienia' };
+const ALIASES = { dashboard: 'results', stats: 'results', eval: 'results', live: 'now', calendar: 'journal' };
 let currentView = '';
 let viewCleanup = [];
 function route() {
-  const [v, arg] = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
-  const view = VIEWS[v] ? v : 'dashboard';
+  let [v, arg] = (location.hash.replace(/^#\/?/, '') || 'now').split('/');
+  if (v === 'calendar') store.set('journalMode', 'calendar');
+  v = ALIASES[v] || v;
+  const view = VIEWS[v] ? v : 'now';
   viewCleanup.forEach((f) => f()); viewCleanup = [];
   currentView = view;
-  $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.v === view));
-  $('#pageTitle').textContent = VIEWS[view];
+  $$('#nav a').forEach((x) => x.classList.toggle('active', x.dataset.v === view || (view === 'chart' && x.dataset.v === 'now')));
+  $('#pageTitle').textContent = view === 'chart' && arg ? arg.toUpperCase() : VIEWS[view];
   const el = $('#view');
   el.innerHTML = '';
-  ({ dashboard: renderDashboard, eval: renderEval, live: renderLive, chart: renderChartView, journal: renderJournal, calendar: renderCalendar, stats: renderStats, settings: renderSettings })[view](el, arg);
+  ({ now: renderNow, journal: renderJournal, results: renderResults, chart: renderChartView, settings: renderSettings })[view](el, arg);
 }
 window.addEventListener('hashchange', route);
-function rerender() { if (currentView && !['settings', 'live', 'chart'].includes(currentView)) route(); }
+function rerender() { if (currentView && !['settings', 'now', 'chart'].includes(currentView)) route(); }
 function updateNav() {
-  const evAccs = (S.settings.accounts || []).filter((a) => a.eval);
-  const n = $('#navEval');
-  n.classList.toggle('hidden', !evAccs.length);
-  n.onclick = (e) => { if (evAccs.length && !evAccs.some((a) => a.id === S.account)) { e.preventDefault(); S.account = evAccs[0].id; store.set('account', S.account); applyAccount(); liveBuilt = ''; if (location.hash === '#/eval') route(); else location.hash = '#/eval'; updateTopbar(); } };
+  const week = Date.now() - 7 * DAY;
+  const todo = S.trades.filter((t) => t.closedAt >= week && !t.notes && !t.screenshots?.length).length;
+  const jb = $('#jBadge');
+  jb.textContent = todo; jb.classList.toggle('hidden', !todo);
+  jb.parentElement.title = todo ? `Dziennik – ${todo} trejdów z ostatnich 7 dni bez opisu (2)` : 'Dziennik – trejdy i kalendarz (2)';
 }
 
 function periodSeg(onChange) {
@@ -299,7 +304,7 @@ function renderDashboard(el) {
   </div>
   <div class="grid split">
     <div class="card"><h3>Krzywa kapitału <span class="right muted" id="eqInfo"></span></h3><div class="chart-box" id="eqChart"></div></div>
-    <div class="card"><h3>Otwarte pozycje <a class="right" href="#/live">wszystkie →</a></h3><div id="dashPos"></div></div>
+    <div class="card"><h3>Otwarte pozycje <a class="right" href="#/now">wszystkie →</a></h3><div id="dashPos"></div></div>
   </div>
   <div class="grid split" style="margin-top:14px">
     <div class="card"><h3>Dzienny PnL</h3><div class="chart-box sm" id="dayChart"></div></div>
@@ -355,7 +360,7 @@ function renderDashboard(el) {
 function renderDashPositions() {
   const el = $('#dashPos'); if (!el) return;
   if (!S.positions.length) { el.innerHTML = `<div class="muted" style="padding:20px 0;text-align:center">${S.conn.private === 'live' ? 'Brak otwartych pozycji' : 'Live tracking nieaktywny'}</div>`; return; }
-  el.innerHTML = `<table class="tbl"><tbody>${S.positions.map((p) => `<tr onclick="location.hash='#/live'">
+  el.innerHTML = `<table class="tbl"><tbody>${S.positions.map((p) => `<tr onclick="location.hash='#/now'">
     <td><span class="sym">${esc(p.symbol)}</span> <span class="pill ${p.side.toLowerCase()}">${p.side}</span></td>
     <td class="r num muted">${fmtPrice(p.markPrice)}</td>
     <td class="r num ${cls(p.unrealisedPnl)}">${fmtMoney(p.unrealisedPnl)}</td></tr>`).join('')}</tbody></table>`;
@@ -419,6 +424,15 @@ function collapseTrade() {
 }
 
 function renderJournal(el) {
+  const mode = store.get('journalMode', 'list');
+  const modeSeg = `<div class="seg journal-mode"><button data-jm="list" class="${mode === 'list' ? 'on' : ''}">☰ Lista</button><button data-jm="calendar" class="${mode === 'calendar' ? 'on' : ''}">▦ Kalendarz</button></div>`;
+  const bindMode = () => $$('[data-jm]').forEach((b) => b.onclick = () => { store.set('journalMode', b.dataset.jm); route(); });
+  if (mode === 'calendar') {
+    el.innerHTML = `<div class="row" style="margin-bottom:12px">${modeSeg}</div><div id="calBox"></div>`;
+    bindMode();
+    renderCalendar($('#calBox'));
+    return;
+  }
   const f = S.filters;
   if (pendingExpand && !filterTrades().some((t) => t.id === pendingExpand)) Object.assign(S.filters, { q: '', side: '', result: '', setup: '', from: '', to: '' });
   const setups = [...new Set([...(S.settings.setups || []), ...S.trades.map((t) => t.setup).filter(Boolean)])];
@@ -430,6 +444,7 @@ function renderJournal(el) {
     <input type="date" id="ffrom" value="${f.from}" title="Od"><input type="date" id="fto" value="${f.to}" title="Do">
     ${f.q || f.result || f.side || f.setup || f.from || f.to ? '<button class="btn ghost sm" id="freset">Wyczyść</button>' : ''}
     <span class="muted" id="jsum" style="margin-left:auto"></span>
+    ${modeSeg}
   </div>
   <div class="card" style="padding:0"><div class="tbl-wrap" id="jtable"></div></div>`;
 
@@ -456,6 +471,7 @@ function renderJournal(el) {
   };
   const bind = (id, key, ev = 'change') => $('#' + id).addEventListener(ev, (e) => { S.filters[key] = e.target.value; expandedId = null; draw(); });
   bind('fq', 'q', 'input'); bind('fside', 'side'); bind('fres', 'result'); bind('fsetup', 'setup'); bind('ffrom', 'from'); bind('fto', 'to');
+  bindMode();
   const fr = $('#freset'); if (fr) fr.onclick = () => { Object.assign(S.filters, { q: '', side: '', result: '', setup: '', from: '', to: '' }); route(); };
   viewCleanup.push(collapseTrade);
   draw();
@@ -640,18 +656,29 @@ function lightbox(list, i) {
 
 // ====================== trade panel (rozwinięty wiersz) ======================
 function renderTradePanel(el, t, row) {
-  el.innerHTML = `<div class="tp-head">
-      <span class="num">${fmtPrice(t.entryPrice)} → ${fmtPrice(t.exitPrice)}</span>
-      <span class="muted">${fmtQty(t.qty)}${t.leverage ? ' · ' + fmtNum(t.leverage, 0) + 'x' : ''}${t.openedAt ? ' · ' + fmtDur(t.closedAt - t.openedAt) : ''}${t.fees ? ' · opłaty ' + fmtMoney(-Math.abs(t.fees)) : ''}</span>
-      <span style="flex:1"></span>
-      ${t.source === 'manual' ? '<button class="btn sm ghost" data-edit>✎ Edytuj</button>' : ''}
-      <button class="btn sm ghost" data-fav title="Ulubiony">${t.favorite ? '★' : '☆'}</button>
-      <button class="btn sm ghost danger" data-del title="Usuń trejd">🗑</button>
-    </div>
-    <div data-chart></div>
-    <div class="tp-body">
-      <div data-jform>${journalFormHTML(t)}</div>
-      <div><div class="tp-label">Zdjęcia</div>${shotsHTML()}</div>
+  const r = rOf(t);
+  const roe = t.entryValue && t.leverage ? (t.pnl / (t.entryValue / t.leverage)) * 100 : null;
+  el.innerHTML = `<div class="tp-grid">
+      <div class="tp-left"><div data-chart></div></div>
+      <aside class="tp-side">
+        <div class="row" style="justify-content:space-between">
+          <h4>${esc(t.symbol)} · ${t.side}</h4>
+          <div class="tp-actions">${t.source === 'manual' ? '<button class="btn sm ghost" data-edit title="Edytuj dane">✎</button>' : ''}<button class="btn sm ghost" data-fav title="Ulubiony">${t.favorite ? '★' : '☆'}</button><button class="btn sm ghost danger" data-del title="Usuń trejd">🗑</button></div>
+        </div>
+        <div class="tp-facts">
+          <div><div class="l">PnL</div><div class="v ${cls(t.pnl)}">${fmtMoney(t.pnl)}</div></div>
+          <div><div class="l">Wynik R</div><div class="v ${cls(r)}">${r === null ? '—' : fmtNum(r, 2) + 'R'}</div></div>
+          <div><div class="l">ROE</div><div class="v ${cls(roe)}">${fmtPct(roe)}</div></div>
+          <div><div class="l">Wejście</div><div class="v">${fmtPrice(t.entryPrice)}</div></div>
+          <div><div class="l">Wyjście</div><div class="v">${fmtPrice(t.exitPrice)}</div></div>
+          <div><div class="l">Ilość</div><div class="v">${fmtQty(t.qty)}</div></div>
+          <div><div class="l">Czas</div><div class="v">${t.openedAt ? fmtDur(t.closedAt - t.openedAt) : '—'}</div></div>
+          <div><div class="l">Dźwignia</div><div class="v">${t.leverage ? fmtNum(t.leverage, 0) + 'x' : '—'}</div></div>
+          <div><div class="l">Opłaty</div><div class="v neg">${t.fees ? fmtMoney(-Math.abs(t.fees)) : '—'}</div></div>
+        </div>
+        <div data-jform>${journalFormHTML(t)}</div>
+        <div><h4 style="margin-bottom:8px">Zdjęcia</h4>${shotsHTML()}</div>
+      </aside>
     </div>`;
   const save = (patch) => api('/api/trades/' + t.id, { method: 'PUT', body: patch });
   const updateRow = () => {
@@ -814,7 +841,8 @@ function buildPosCard(box, p) {
   const exp = card.querySelector('[data-exp]');
   const open = () => {
     card.classList.add('open'); exp.classList.remove('hidden');
-    exp.innerHTML = `<div data-chart></div><div data-orders></div><div class="tp-body"><div data-jform>${journalFormHTML(d, true)}</div><div><div class="tp-label">Zdjęcia</div>${shotsHTML()}</div></div>`;
+    exp.innerHTML = `<div class="tp-grid"><div class="tp-left"><div data-chart></div><div data-orders></div></div>
+      <aside class="tp-side">${calcHTML()}<div data-jform>${journalFormHTML(d, true)}</div><div><h4 style="margin-bottom:8px">Zdjęcia</h4>${shotsHTML()}</div></aside></div>`;
     const cur = () => S.positions.find((x) => x.key === p.key) || p;
     const save = (patch) => api('/api/drafts/' + encodeURIComponent(p.key), { method: 'PUT', body: patch });
     const form = bindJournalForm(exp.querySelector('[data-jform]'), d, save);
@@ -826,6 +854,7 @@ function buildPosCard(box, p) {
       onSnapshot: (file) => shots.upload([file], 'auto'),
     }));
     const ob = registerOrderBox(exp.querySelector('[data-orders]'), p.symbol, p.category);
+    bindCalc(exp, () => { const c = cur(); return { entry: c.markPrice || c.entryPrice, sl: d.stopLoss || c.stopLoss }; });
     liveCharts[p.key] = () => { chart.destroy(); ob(); exp._cleanupPaste && exp._cleanupPaste(); };
   };
   const close = () => {
@@ -925,7 +954,11 @@ async function renderChartView(el, arg) {
       <div class="seg" id="chQuick">${[...new Set(S.positions.map((p) => p.symbol))].map((x) => `<button data-s="${esc(x)}">${esc(x)}</button>`).join('')}</div>
       <span id="chPos" style="margin-left:auto;font-size:13px"></span>
     </div>
-    <div class="card" style="padding:12px"><div data-chart></div><div data-orders style="margin-top:8px"></div></div>`;
+    <div class="tp-grid"><div class="tp-left card" style="padding:12px"><div data-chart></div><div data-orders style="margin-top:8px"></div></div>
+      <aside class="tp-side">${calcHTML()}
+        <div><h4 style="margin-bottom:8px">Notatka do symbolu</h4><textarea id="chNote" rows="4" placeholder="Twoja analiza ${esc(sym)}: kluczowe poziomy, scenariusze, co musi się stać…"></textarea><span class="save-ind" id="chNoteInd"></span></div>
+        <div class="hint">Poziomy SL / TP / Inwalidacja przeciągasz na wykresie. Rysunki zapisują się dla każdego symbolu osobno. Przycisk <b>TradingView ↗</b> otwiera ten symbol w Twoim koncie TradingView.</div>
+      </aside></div>`;
   const go = (x) => { x = String(x || '').toUpperCase().trim(); if (x && x !== chartViewSym) location.hash = '#/chart/' + x; };
   $('#chSym').onchange = (e) => go(e.target.value);
   $('#chSym').onkeydown = (e) => { if (e.key === 'Enter') go(e.target.value); };
@@ -941,8 +974,165 @@ async function renderChartView(el, arg) {
     onSnapshot: (file) => { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); },
   }));
   const ob = registerOrderBox(el.querySelector('[data-orders]'), sym, 'linear');
+  bindCalc(el, () => { const c = posFor(sym, 'linear'); return { entry: c?.markPrice || c?.entryPrice || lastClose(sym), sl: layout.stopLoss || c?.stopLoss }; });
+  const note = $('#chNote');
+  note.value = layout.note || '';
+  const saveNote = debounce(async () => { await saveLayout({ note: note.value }); $('#chNoteInd').textContent = '✓ Zapisano'; }, 500);
+  note.oninput = () => { layout.note = note.value; $('#chNoteInd').textContent = 'Zapisywanie…'; saveNote(); };
   viewCleanup.push(() => { chart.destroy(); ob(); });
 }
+
+// ====================== widok: Teraz ======================
+const normSym = (x) => { x = String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); if (!x) return ''; return /(USDT|USDC|USD|PERP)$/.test(x) ? x : x + 'USDT'; };
+function renderNow(el) {
+  const acc = curAcc();
+  const syms = [...new Set([...S.positions.map((p) => p.symbol), ...S.trades.slice().sort((a, b) => b.closedAt - a.closedAt).map((t) => t.symbol), 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'])].slice(0, 30);
+  el.innerHTML = `<div class="now-bar">
+      <div class="sym-open"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+        <input type="text" id="symOpen" list="symOpenList" placeholder="Otwórz wykres: wpisz symbol (np. sol) i Enter"><datalist id="symOpenList">${syms.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <span class="muted" style="font-size:12px">albo <span class="kbd">Ctrl</span> + <span class="kbd">K</span></span>
+    </div>
+    ${acc?.eval ? '<div id="evalBox" data-compact="1" style="margin-bottom:6px"></div>' : ''}
+    <div class="section-title">Otwarte pozycje</div>
+    <div id="liveWrap"></div>`;
+  $('#symOpen').onkeydown = (e) => { if (e.key === 'Enter' && normSym(e.target.value)) location.hash = '#/chart/' + normSym(e.target.value); };
+  $('#symOpen').onchange = (e) => { if (syms.includes(e.target.value)) location.hash = '#/chart/' + e.target.value; };
+  updateEvalLive();
+  renderLive($('#liveWrap'));
+}
+
+// ====================== widok: Wyniki ======================
+function renderResults(el) {
+  const acc = curAcc();
+  if (acc?.eval) {
+    const ev = document.createElement('div'); el.appendChild(ev);
+    renderEval(ev);
+    const t = document.createElement('div'); t.className = 'section-title'; t.textContent = 'Statystyki konta'; el.appendChild(t);
+  }
+  const dash = document.createElement('div'); el.appendChild(dash);
+  renderDashboard(dash);
+  if (!S.trades.length) return;
+  const det = document.createElement('details');
+  det.className = 'stats-more';
+  det.open = store.get('statsOpen', false);
+  det.innerHTML = '<summary class="section-title">Szczegółowe statystyki – setupy, błędy, godziny, dni <span class="chev">▾</span></summary><div></div>';
+  el.appendChild(det);
+  const box = det.lastElementChild;
+  const fill = () => { if (det.open && !box.childElementCount) { renderStats(box); const h = box.firstElementChild; if (h?.classList.contains('row')) h.remove(); } };
+  det.ontoggle = () => { store.set('statsOpen', det.open); fill(); };
+  fill();
+}
+
+// ====================== kalkulator wielkości pozycji ======================
+function defaultRisk() {
+  const acc = curAcc();
+  if (acc?.eval) return +((Number(acc.eval.size) || 0) * (acc.eval.riskPct || 0.5) / 100).toFixed(2);
+  return Number(store.get('riskUsd', 50)) || 50;
+}
+const lastCloseCache = {};
+function lastClose(sym) { return lastCloseCache[sym] || 0; }
+function calcHTML() {
+  return `<div class="calc" data-calc>
+    <div class="row" style="justify-content:space-between;margin-bottom:8px"><h4>Kalkulator pozycji</h4><button type="button" class="btn sm ghost" data-creset title="Weź cenę i SL z wykresu">↺ z wykresu</button></div>
+    <div class="grid g3">
+      <label class="f">Ryzyko $<input type="number" step="any" data-c="risk"></label>
+      <label class="f">Wejście<input type="number" step="any" data-c="entry"></label>
+      <label class="f">Stop loss<input type="number" step="any" data-c="sl"></label>
+    </div>
+    <div class="calc-out" data-cout></div>
+  </div>`;
+}
+function bindCalc(root, getDefaults) {
+  const box = root.querySelector('[data-calc]');
+  if (!box) return;
+  const q = (k) => box.querySelector(`[data-c="${k}"]`);
+  const out = box.querySelector('[data-cout]');
+  const touched = new Set();
+  q('risk').value = defaultRisk();
+  const fmtQ = (v) => (v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toFixed(4));
+  function calc() {
+    const risk = Number(q('risk').value), e = Number(q('entry').value), sl = Number(q('sl').value);
+    if (!(risk > 0 && e > 0 && sl > 0) || e === sl) { out.innerHTML = '<span class="big">Ustaw SL (przeciągnij linię na wykresie albo wpisz) i ryzyko $</span>'; return; }
+    const dist = Math.abs(e - sl), qty = risk / dist, notional = qty * e, long = sl < e;
+    const tp = (k) => fmtPrice(long ? e + dist * k : e - dist * k);
+    out.innerHTML = `<div class="big">${long ? '<span class="pill long">Long</span>' : '<span class="pill short">Short</span>'} Ilość <b data-qty>${fmtQ(qty)}</b><button type="button" class="btn sm ghost" data-copy title="Kopiuj ilość">⧉</button></div>
+      <span>Wartość pozycji <b>${fmtMoney(notional, false)}</b></span><span>Do SL <b>${fmtPct((dist / e) * 100, 2)}</b></span>
+      <span>Margin przy 10x <b>${fmtMoney(notional / 10, false)}</b></span><span>Margin przy 20x <b>${fmtMoney(notional / 20, false)}</b></span>
+      <span>TP 2R <b>${tp(2)}</b></span><span>TP 3R <b>${tp(3)}</b></span>`;
+    out.querySelector('[data-copy]').onclick = async () => { try { await navigator.clipboard.writeText(fmtQ(qty)); toast('Skopiowano ilość', fmtQ(qty), 'ok', 1800); } catch {} };
+  }
+  function fill() {
+    const d = getDefaults() || {};
+    for (const k of ['entry', 'sl']) if (!touched.has(k) && document.activeElement !== q(k) && d[k]) q(k).value = +(+d[k]).toPrecision(8);
+    calc();
+  }
+  for (const k of ['risk', 'entry', 'sl']) q(k).addEventListener('input', () => { touched.add(k); if (k === 'risk') store.set('riskUsd', q('risk').value); calc(); });
+  box.querySelector('[data-creset]').onclick = () => { touched.delete('entry'); touched.delete('sl'); fill(); };
+  const t = setInterval(() => { if (!box.isConnected) return clearInterval(t); fill(); }, 800);
+  fill();
+}
+
+// ====================== paleta komend (Ctrl+K) ======================
+function paletteItems() {
+  const items = [
+    { ic: '◉', t: 'Teraz', s: 'eval, pozycje, wykres', k: '1', run: () => (location.hash = '#/now') },
+    { ic: '☰', t: 'Dziennik', s: 'lista trejdów', k: '2', run: () => { store.set('journalMode', 'list'); location.hash = '#/journal'; if (currentView === 'journal') route(); } },
+    { ic: '▦', t: 'Kalendarz', s: 'dziennik w widoku kalendarza', run: () => { store.set('journalMode', 'calendar'); location.hash = '#/journal'; if (currentView === 'journal') route(); } },
+    { ic: '↗', t: 'Wyniki', s: 'statystyki i eval', k: '3', run: () => (location.hash = '#/results') },
+    { ic: '+', t: 'Nowy trejd', s: 'dodaj ręcznie', k: 'N', run: () => manualTradeModal() },
+    { ic: '⟳', t: 'Synchronizuj z Bybit', k: 'S', run: () => startSync(false) },
+    { ic: '✎', t: 'Trejdy bez opisu', s: 'ostatnie do uzupełnienia', run: () => { Object.assign(S.filters, { result: 'nojournal', from: '', to: '' }); store.set('journalMode', 'list'); location.hash = '#/journal'; if (currentView === 'journal') route(); } },
+    { ic: '◐', t: 'Zmień motyw (jasny / ciemny)', run: toggleTheme },
+    { ic: '⬇', t: 'Pobierz backup', run: () => Backend.backup() },
+    { ic: '⚙', t: 'Ustawienia', run: () => (location.hash = '#/settings') },
+  ];
+  for (const a of S.settings.accounts || []) if (a.id !== S.account) items.push({ ic: '⇄', t: `Przełącz konto: ${a.name}`, s: a.network === 'demo' ? 'demo' : 'live', run: () => switchAccount(a.id) });
+  const syms = [...new Set([...S.positions.map((p) => p.symbol), ...S.trades.slice().sort((a, b) => b.closedAt - a.closedAt).map((t) => t.symbol)])].slice(0, 12);
+  for (const x of syms) items.push({ ic: '📈', t: `Wykres ${x}`, s: S.positions.some((p) => p.symbol === x) ? 'otwarta pozycja' : '', run: () => (location.hash = '#/chart/' + x) });
+  return items;
+}
+function openPalette() {
+  if ($('.palette-ov')) return;
+  const ov = document.createElement('div');
+  ov.className = 'overlay palette-ov';
+  ov.innerHTML = `<div class="palette"><input type="text" placeholder="Szukaj: widok, komenda albo symbol (np. sol)…" autocomplete="off"><ul></ul><div class="palette-foot"><span>↑↓ wybór</span><span>Enter otwórz</span><span>Esc zamknij</span></div></div>`;
+  document.body.appendChild(ov);
+  const inp = $('input', ov), ul = $('ul', ov);
+  const all = paletteItems();
+  let list = [], sel = 0;
+  const close = () => ov.remove();
+  const draw = () => {
+    const qv = inp.value.trim().toLowerCase();
+    list = all.filter((i) => !qv || (i.t + ' ' + (i.s || '')).toLowerCase().includes(qv));
+    const sym = normSym(qv);
+    if (qv && /^[a-z0-9]{2,15}$/i.test(qv) && !list.some((i) => i.t === 'Wykres ' + sym)) list.push({ ic: '📈', t: `Wykres ${sym}`, s: 'otwórz symbol', run: () => (location.hash = '#/chart/' + sym) });
+    sel = Math.min(sel, Math.max(0, list.length - 1));
+    ul.innerHTML = list.map((i, n) => `<li class="${n === sel ? 'sel' : ''}" data-n="${n}"><span class="ic">${i.ic}</span><span class="t">${esc(i.t)}</span>${i.s ? `<span style="font-size:12px">${esc(i.s)}</span>` : ''}${i.k ? `<span class="k kbd">${i.k}</span>` : ''}</li>`).join('') || '<li>Nic nie znaleziono</li>';
+  };
+  const go = (n) => { const i = list[n]; if (!i) return; close(); i.run(); };
+  inp.oninput = () => { sel = 0; draw(); };
+  inp.onkeydown = (e) => {
+    if (e.key === 'ArrowDown') { sel = Math.min(list.length - 1, sel + 1); draw(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+    else if (e.key === 'Enter') go(sel);
+    else if (e.key === 'Escape') close();
+  };
+  ul.onclick = (e) => { const li = e.target.closest('li[data-n]'); if (li) go(Number(li.dataset.n)); };
+  ov.onclick = (e) => { if (e.target === ov) close(); };
+  draw();
+  inp.focus();
+}
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  const tag = document.activeElement?.tagName;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || e.ctrlKey || e.metaKey || e.altKey || $('.overlay')) return;
+  if (e.key === '/') { e.preventDefault(); openPalette(); }
+  else if (e.key === '1') location.hash = '#/now';
+  else if (e.key === '2') location.hash = '#/journal';
+  else if (e.key === '3') location.hash = '#/results';
+  else if (e.key === 'n' || e.key === 'N') manualTradeModal();
+  else if (e.key === 's' || e.key === 'S') startSync(false);
+});
 
 // ====================== calendar ======================
 function renderCalendar(el) {
@@ -1001,7 +1191,8 @@ function renderCalendar(el) {
     el.querySelectorAll('[data-day]').forEach((c) => c.onclick = () => {
       if (!byDay.has(c.dataset.day)) return;
       Object.assign(S.filters, { q: '', side: '', result: '', setup: '', tag: '', source: '', from: c.dataset.day, to: c.dataset.day });
-      location.hash = '#/journal';
+      store.set('journalMode', 'list');
+      if (currentView === 'journal') route(); else location.hash = '#/journal';
     });
   };
   draw();
@@ -1136,6 +1327,10 @@ function renderSettings(el) {
           <label class="f">Waluta<input type="text" id="currency" value="${esc(s.currency || 'USDT')}"></label>
         </div>
         <div class="row" style="margin-top:12px"><button class="btn primary" id="saveAcc">Zapisz</button></div>
+      </div>
+      <div class="card settings-section"><h3>Wygląd i skróty</h3>
+        <div class="row"><button class="btn" onclick="toggleTheme()">◐ Przełącz motyw jasny / ciemny</button></div>
+        <div class="hint" style="margin-top:10px"><span class="kbd">Ctrl</span>+<span class="kbd">K</span> lub <span class="kbd">/</span> wyszukiwarka i komendy · <span class="kbd">1</span> Teraz · <span class="kbd">2</span> Dziennik · <span class="kbd">3</span> Wyniki · <span class="kbd">N</span> nowy trejd · <span class="kbd">S</span> sync · w wykresie <span class="kbd">Del</span> usuwa rysunek, <span class="kbd">Esc</span> anuluje narzędzie</div>
       </div>
       <div class="card settings-section"><h3>Listy w dzienniku</h3>
         <div class="grid" style="gap:14px">${listEditor('setups', 'Setupy')}${listEditor('mistakes', 'Błędy')}${listEditor('emotions', 'Emocje')}</div>
@@ -1408,14 +1603,14 @@ function updateEvalLive() {
         ${evalBar((maxUsed / e.maxAmt) * 100, roomColor(e.maxRoom, e.maxAmt))}
         <div class="ev-s">limit −${fmtMoney(e.maxAmt, false)} (${e.ev.max}%) · oblanie przy equity ${fmtMoney(e.maxFloor, false)}${e.risk ? ` · <b>${e.lossesTotal}</b> strat po ${fmtMoney(e.risk, false, 0)} do oblania` : ''}</div></div>
     </div>
-    <div class="kpis" style="margin-top:14px">
+    ${box.dataset.compact ? '' : `<div class="kpis" style="margin-top:14px">
       ${kpi('Win rate', fmtPct(e.st.winRate), `${e.st.wins}W / ${e.st.losses}L`)}
       ${kpi('Profit factor', e.st.pf === Infinity ? '∞' : fmtNum(e.st.pf))}
       ${kpi('Śr. R', e.st.avgR === null ? '—' : fmtNum(e.st.avgR) + 'R')}
       ${kpi('Najgorszy trejd', fmtMoney(e.st.worst), '', 'neg')}
       ${kpi('Ryzyko / trejd', fmtMoney(e.risk, false), `${e.ev.riskPct ?? 0.5}% konta`)}
       ${kpi('Po zdaniu (' + (e.ev.split || 80) + '%)', 'z $1 000 → ' + fmtMoney(1000 * (e.ev.split || 80) / 100, false, 0), 'zysk na koncie funded')}
-    </div>`;
+    </div>`}`;
 }
 
 // ====================== topbar / sync / SSE ======================
@@ -1432,7 +1627,7 @@ function updateTopbar() {
   if (acc?.eval) {
     const e = evalStats(acc);
     strip.classList.remove('hidden');
-    strip.innerHTML = `<a href="#/eval" title="Szczegóły evala">
+    strip.innerHTML = `<a href="#/results" title="Szczegóły evala">
       <span>🎯 <b class="${e.toTarget <= 0 ? 'pos' : ''}">${e.toTarget <= 0 ? 'cel ✓' : fmtMoney(e.toTarget, false, 0)}</b></span>
       <span style="color:${roomColor(e.dailyRoom, e.dailyAmt)}">dziś zapas <b>${fmtMoney(Math.max(0, e.dailyRoom), false, 0)}</b></span>
       <span style="color:${roomColor(e.maxRoom, e.maxAmt)}">max zapas <b>${fmtMoney(Math.max(0, e.maxRoom), false, 0)}</b></span></a>`;
@@ -1451,13 +1646,14 @@ function updateTopbar() {
   const c = S.conn;
   const dot = $('#connDot');
   dot.className = 'status-dot ' + (c.private === 'live' ? 'live' : c.private === 'error' ? 'err' : c.private === 'off' || !c.private ? '' : 'warn');
-  dot.textContent = c.private === 'live' ? 'Bybit live' : c.private === 'off' || !c.private ? (S.settings.hasKeys ? 'live wyłączony' : 'nie połączono') : c.private === 'error' ? 'błąd połączenia' : 'łączenie…';
-  dot.title = c.error || '';
-  $('#lastSync').textContent = 'Sync: ' + ago(S.sync.lastRun || S.sync.lastSync);
+  dot.title = c.private === 'live' ? 'Połączono z Bybit na żywo' : (c.error || 'Brak połączenia live');
+  dot.dataset.t = c.private === 'live' ? 'Bybit live' : c.private === 'off' || !c.private ? (S.settings.hasKeys ? 'live wyłączony' : 'nie połączono') : c.private === 'error' ? 'błąd połączenia' : 'łączenie…';
+
+  $('#syncBtn').title = 'Synchronizuj z Bybit · ostatnio: ' + ago(S.sync.lastRun || S.sync.lastSync);
   const sb = $('#syncBtn');
   sb.disabled = !!S.sync.running;
   sb.querySelector('svg').classList.toggle('spin', !!S.sync.running);
-  sb.querySelector('span').textContent = S.sync.running ? `${Math.round((S.sync.progress || 0) * 100)}% ${S.sync.step || ''}` : 'Sync Bybit';
+  sb.querySelector('span').textContent = S.sync.running ? `${Math.round((S.sync.progress || 0) * 100)}%` : 'Sync';
   $('#syncBar').style.width = S.sync.running ? `${(S.sync.progress || 0) * 100}%` : '0';
 }
 
@@ -1529,9 +1725,10 @@ function connectStream() {
 
 // ====================== init ======================
 function applyTheme() { document.documentElement.dataset.theme = store.get('theme', 'dark'); }
-$('#themeBtn').onclick = () => { store.set('theme', store.get('theme', 'dark') === 'dark' ? 'light' : 'dark'); applyTheme(); route(); };
+function toggleTheme() { store.set('theme', store.get('theme', 'dark') === 'dark' ? 'light' : 'dark'); applyTheme(); route(); }
 $('#syncBtn').onclick = () => startSync(false);
 $('#accSel').onchange = (e) => switchAccount(e.target.value);
+$('#palBtn').onclick = openPalette;
 $('#addTradeBtn').onclick = () => manualTradeModal();
 
 (async function init() {

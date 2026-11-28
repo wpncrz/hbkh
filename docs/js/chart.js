@@ -45,6 +45,7 @@ function TradeChart(root, o, opts) {
       <div class="seg" data-tabs><button data-tab="own">Wykres</button><button data-tab="tv">TradingView</button></div>
       <div class="seg" data-ivs>${IVS.map(([k, l]) => `<button data-k="${k}">${l}</button>`).join('')}</div>
       <span class="tc-info muted" data-info></span>
+      <button type="button" class="btn sm ghost" data-tvopen style="margin-left:auto" title="Otwórz ten symbol na Twoim koncie TradingView (Twoje rysunki i układy)">TradingView ↗</button>
     </div>
     <div class="tc-main">
       <div class="tc-tools" data-tools>
@@ -451,6 +452,7 @@ function TradeChart(root, o, opts) {
       const data = await api(`/api/kline?category=${opts.category || 'linear'}&symbol=${encodeURIComponent(opts.symbol)}&interval=${iv}&start=${Math.floor(start)}&end=${Math.floor(end)}`);
       if (destroyed) return;
       if (!data.length) throw new Error('brak danych');
+      if (typeof lastCloseCache !== 'undefined') lastCloseCache[opts.symbol] = data[data.length - 1].close;
       bars = data.map((k) => ({ ...k, time: k.time - new Date(k.time * 1000).getTimezoneOffset() * 60 }));
       candles.setData(bars);
       if (opts.mode !== 'live') {
@@ -509,10 +511,14 @@ function TradeChart(root, o, opts) {
     $r('[data-ivs]').classList.toggle('hidden', t !== 'own');
     if (t === 'tv') {
       if (!tvWidget) mountTv();
-      $r('[data-hint]').innerHTML = 'Oficjalny wykres TradingView: pełne narzędzia po lewej (fibo, prostokąty, poziomy, pozycja long/short…). Rysunki z TradingView nie zapisują się w dzienniku. Żeby je zachować, kliknij ikonę 📷 w TradingView → <b>Kopiuj link</b> i wklej go w <b>Zdjęcia</b> niżej.';
+      $r('[data-hint]').innerHTML = 'To publiczny widżet TradingView – TradingView nie pozwala zalogować się w nim na Twoje konto, więc nie widać tu Twoich zapisanych rysunków. Twoje analizy otworzysz przyciskiem <b>TradingView ↗</b> (Twój wykres, ten sam symbol i interwał – najlepiej obok w drugim oknie). Snapshot 📷 z TradingView → „Kopiuj link” → wklej w Zdjęcia.';
     } else setTool(tool);
   }
   root.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => setTab(b.dataset.tab));
+  $r('[data-tvopen]').onclick = () => {
+    const tvSym = opts.category === 'spot' ? `BYBIT:${opts.symbol}` : `BYBIT:${opts.symbol}.P`;
+    window.open(`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(tvSym)}&interval=${encodeURIComponent(iv)}`, 'tradingview');
+  };
 
   const self = { destroy, reload: () => load(false) };
   function destroy() {
