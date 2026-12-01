@@ -377,6 +377,8 @@ const Backend = (() => {
         ls[cat] = now;
       }
       state.meta.lastSync = Date.now();
+      for (const rt of runtimes.values()) { evalWallet(rt, true); }
+      emit('wallets', allWallets());
       save();
       await hydrateAll();
       setSync({ running: false, progress: 1, step: 'Gotowe', lastRun: Date.now(), imported: total });
@@ -423,13 +425,42 @@ const Backend = (() => {
   let pushPT = null;
   const pushPositions = () => { if (pushPT) return; pushPT = setTimeout(() => { pushPT = null; emit('positions', allPositions()); }, 500); };
   const pushOrders = () => emit('orders', allOrders());
-  function normWallet(w) {
+  function normWallet(w, prev) {
     const usdt = (w.coin || []).find((c) => c.coin === 'USDT');
     return {
+      usdtBalance: usdt ? num(usdt.walletBalance) : prev?.usdtBalance ?? null,
+      usdtEquity: usdt ? num(usdt.equity) : prev?.usdtEquity ?? null,
       accountType: w.accountType, totalEquity: num(w.totalEquity) || num(usdt?.equity), walletBalance: num(w.totalWalletBalance) || num(usdt?.walletBalance),
       availableBalance: num(w.totalAvailableBalance) || num(usdt?.availableToWithdraw), unrealisedPnl: num(w.totalPerpUPL) || num(usdt?.unrealisedPnl),
       initialMargin: num(w.totalInitialMargin), updatedAt: Date.now(),
     };
+  }
+  // ---- eval: saldo z Bybit na żywo (baza = saldo USDT w chwili startu evala, snapshot salda na początek dnia) ----
+  function evalDayStart(ev, ms) {
+    const [hh, mm] = String(ev.reset || '00:00').split(':').map(Number);
+    const d = new Date(ms); d.setUTCHours(hh || 0, mm || 0, 0, 0);
+    if (d.getTime() > ms) d.setTime(d.getTime() - DAY);
+    return d.getTime();
+  }
+  const realizedSince = (accId, ms) => state.trades.filter((t) => accOf(t) === accId && t.closedAt >= ms).reduce((s, t) => s + (Number(t.pnl) || 0), 0);
+  function evalWallet(rt, reestimate = false) {
+    const acc = rt.acc, ev = acc.eval, w = rt.wallet;
+    if (!ev || !w || w.usdtBalance === null || w.usdtBalance === undefined) return;
+    if (ev.walletBase === null || ev.walletBase === undefined || (reestimate && ev.walletBaseEst)) {
+      ev.walletBase = +(w.usdtBalance - realizedSince(acc.id, ev.startDate || 0)).toFixed(6); ev.walletBaseEst = true; save();
+    }
+    const ds = evalDayStart(ev, Date.now());
+    state.meta.evalDay = state.meta.evalDay || {};
+    let d = state.meta.evalDay[acc.id];
+    if (!d || d.dayStart !== ds || (reestimate && d.est)) {
+      const exact = !d || d.dayStart !== ds ? Date.now() - ds < 3 * 60000 : false;
+      // nowy eval rozpoczęty dziś: dzień liczymy od salda startowego
+      const since = Math.max(ds, ev.startDate || 0);
+      d = state.meta.evalDay[acc.id] = { dayStart: ds, wallet: exact ? w.usdtBalance : +(w.usdtBalance - realizedSince(acc.id, since)).toFixed(6), est: !exact };
+      if ((ev.startDate || 0) > ds && !ev.walletBaseEst) { d.wallet = ev.walletBase; d.est = false; }
+      save();
+    }
+    w.evalBase = ev.walletBase; w.evalBaseEst = !!ev.walletBaseEst; w.evalDay = d;
   }
   function ensureDraft(pos) {
     let d = state.drafts[pos.key];
@@ -473,7 +504,7 @@ const Backend = (() => {
     function onClosed(pos) {
       rt.positions.delete(pos.key);
       emit('positionClosed', pos);
-      for (const d of [3000, 15000, 60000]) setTimeout(() => runSync({ accountId: acc.id }).catch(() => {}), d);
+      for (const d of [1500, 5000, 15000, 45000]) setTimeout(() => runSync({ accountId: acc.id }).catch(() => {}), d);
     }
     rt.handlePositions = (list) => {
       for (const raw of list) {
@@ -506,7 +537,7 @@ const Backend = (() => {
           pushOrders();
         } catch {}
         const w = await walletRest(acc);
-        if (w) { rt.wallet = normWallet(w); emit('wallets', allWallets()); }
+        if (w) { rt.wallet = normWallet(w, rt.wallet); evalWallet(rt); emit('wallets', allWallets()); }
       } catch (e) {
         if (e.code !== 'NO_TRANSPORT') setConn({ error: e.message });
       }
@@ -529,11 +560,12 @@ const Backend = (() => {
           return;
         }
         if (m.topic === 'position') rt.handlePositions(m.data || []);
-        else if (m.topic === 'wallet' && m.data?.[0]) { rt.wallet = normWallet(m.data[0]); emit('wallets', allWallets()); }
+        else if (m.topic === 'wallet' && m.data?.[0]) { rt.wallet = normWallet(m.data[0], rt.wallet); evalWallet(rt); emit('wallets', allWallets()); }
         else if (m.topic === 'order') { for (const o of m.data || []) rt.upsertOrder(o, o.category); pushOrders(); }
         else if (m.topic === 'execution') {
           for (const e of m.data || []) if (e.execId && !executions[e.execId]) executions[e.execId] = { a: acc.id, c: e.category || 'linear', s: e.symbol, side: e.side, q: num(e.execQty), p: num(e.execPrice), f: num(e.execFee), t: num(e.execTime), type: e.execType, o: e.orderId };
           saveExecutions();
+          if ((m.data || []).some((e) => num(e.closedSize) > 0)) { clearTimeout(rt.closeSyncT); rt.closeSyncT = setTimeout(() => runSync({ accountId: acc.id }).catch(() => {}), 2500); }
           emit('execution', (m.data || []).map((e) => ({ accountId: acc.id, symbol: e.symbol, side: e.side, qty: num(e.execQty), price: num(e.execPrice), type: e.execType, time: num(e.execTime), closedSize: num(e.closedSize) })));
         }
       };
@@ -582,7 +614,7 @@ const Backend = (() => {
       stopped = false;
       connectPrivate();
       rt.restRefresh();
-      restT = setInterval(rt.restRefresh, 30000);
+      restT = setInterval(rt.restRefresh, acc.eval ? 10000 : 30000);
       pingT = setInterval(() => {
         const msg = JSON.stringify({ op: 'ping' });
         if (priv?.readyState === 1) priv.send(msg);
@@ -681,7 +713,19 @@ const Backend = (() => {
       if (!acc || acc.id !== b) notFound();
       if (M === 'PUT') {
         const netCh = 'network' in body && body.network !== acc.network;
+        if (body.eval && acc.eval && !body.evalReset) {
+          for (const k of ['walletBase', 'walletBaseEst', 'history']) if (!(k in body.eval) && k in acc.eval) body.eval[k] = acc.eval[k];
+          if (body.eval.startDate !== acc.eval.startDate) { body.eval.walletBase = null; if (state.meta.evalDay) delete state.meta.evalDay[acc.id]; }
+        }
         for (const k of ACC_FIELDS) if (k in body) acc[k] = body[k];
+        if (body.evalReset && acc.eval) {
+          const w = runtimes.get(acc.id)?.wallet;
+          acc.eval.walletBase = w?.usdtBalance ?? null; acc.eval.walletBaseEst = w?.usdtBalance === null || w?.usdtBalance === undefined;
+          state.meta.evalDay = state.meta.evalDay || {};
+          delete state.meta.evalDay[acc.id];
+          const rt = runtimes.get(acc.id);
+          if (rt?.wallet) { evalWallet(rt); emit('wallets', allWallets()); }
+        }
         if (body.apiKey) acc.apiKey = String(body.apiKey).trim();
         if (body.apiSecret) acc.apiSecret = String(body.apiSecret).trim();
         if (body.clearKeys) { acc.apiKey = ''; acc.apiSecret = ''; }

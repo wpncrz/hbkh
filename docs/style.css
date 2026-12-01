@@ -438,3 +438,4 @@ details.stats-more[open] > summary .chev { transform: rotate(180deg); }
 }
 .dock .badge { top: 2px; right: auto; left: 22px; }
 @media (max-width: 800px) { .toasts { bottom: 80px; right: 10px; left: 10px; } .toast { max-width: none; } }
+.ev-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

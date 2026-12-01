@@ -1482,22 +1482,28 @@ function evalStats(acc) {
   const ev = acc.eval, size = Number(ev.size) || 0, start = ev.startDate || 0;
   const trades = S.allTrades.filter((t) => accId(t) === acc.id && t.closedAt >= start).sort((a, b) => a.closedAt - b.closedAt);
   const positions = S.allPositions.filter((p) => accId(p) === acc.id);
-  const upnl = positions.reduce((s, p) => s + p.unrealisedPnl, 0);
   const base = size + (Number(ev.adjust) || 0);
-  const realized = trades.reduce((s, t) => s + net(t), 0);
+  const w = S.wallets[acc.id];
+  const live = !!(w && w.evalBase !== null && w.evalBase !== undefined && w.usdtBalance !== null && w.usdtBalance !== undefined && w.evalDay);
+  let upnl = positions.reduce((s, p) => s + p.unrealisedPnl, 0);
+  let realized = trades.reduce((s, t) => s + net(t), 0);
+  if (live) { realized = w.usdtBalance - w.evalBase; if (w.usdtEquity !== null && w.usdtEquity !== undefined) upnl = w.usdtEquity - w.usdtBalance; }
   const balance = base + realized, equity = balance + upnl;
+  const worst = Math.min(balance, equity); // zysk na otwartej pozycji nie zwiększa zapasu
   // dzień handlowy wg resetu UTC
   const [hh, mm] = String(ev.reset || '00:00').split(':').map(Number);
   const dayStartOf = (ms) => { const d = new Date(ms); d.setUTCHours(hh || 0, mm || 0, 0, 0); if (d.getTime() > ms) d.setTime(d.getTime() - DAY); return d.getTime(); };
   const now = Date.now();
   const dayStart = dayStartOf(now), nextReset = dayStart + DAY;
   const balAt = (ms) => base + trades.filter((t) => t.closedAt < ms).reduce((s, t) => s + net(t), 0);
-  const dayStartBal = balAt(dayStart);
+  const dayStartBal = live && w.evalDay.dayStart === dayStart ? base + (w.evalDay.wallet - w.evalBase) : balAt(Math.max(dayStart, 0));
   const dailyAmt = (ev.dailyBasis === 'dayStart' ? dayStartBal : size) * ev.daily / 100;
+  const todayRealized = balance - dayStartBal;
   const dailyFloor = dayStartBal - dailyAmt;
   // max strata (statyczna albo od szczytu)
   let peak = base, run = base;
   for (const t of trades) { run += net(t); peak = Math.max(peak, run); }
+  peak = Math.max(peak, balance);
   const maxAmt = size * ev.max / 100;
   const maxFloor = ev.maxType === 'trailing' ? Math.min(peak - maxAmt, base) : base - maxAmt;
   const targetBal = base + size * ev.target / 100;
@@ -1513,17 +1519,18 @@ function evalStats(acc) {
     if (!breach && run <= mf) breach = { type: 'max', at: t.closedAt };
     if (!breach && run <= dayBase.get(ds) - dAmt) breach = { type: 'daily', at: t.closedAt };
   }
-  if (!breach && equity <= maxFloor) breach = { type: 'max', at: now, live: true };
-  if (!breach && equity <= dailyFloor) breach = { type: 'daily', at: now, live: true };
+  if (!breach && worst <= maxFloor) breach = { type: 'max', at: now, live: true };
+  if (!breach && worst <= dailyFloor) breach = { type: 'daily', at: now, live: true };
   const days = new Set(trades.map((t) => dayStartOf(t.closedAt))).size;
   const passed = !breach && balance >= targetBal && days >= (ev.minDays || 0);
   const risk = size * (ev.riskPct || 0.5) / 100;
   return {
     ev, size, base, trades, positions, upnl, realized, balance, equity, targetBal, toTarget: targetBal - balance,
     profitPct: (realized / size) * 100, targetAmt: size * ev.target / 100,
-    dayStart, nextReset, dayStartBal, todayPnl: equity - dayStartBal, dailyAmt, dailyFloor, dailyRoom: equity - dailyFloor,
-    maxAmt, maxFloor, maxRoom: equity - maxFloor, peak, breach, passed, days, risk,
-    lossesToday: risk > 0 ? Math.floor(Math.max(0, equity - dailyFloor) / risk) : 0, lossesTotal: risk > 0 ? Math.floor(Math.max(0, equity - maxFloor) / risk) : 0,
+    dayStart, nextReset, dayStartBal, todayPnl: equity - dayStartBal, todayRealized, dailyAmt, dailyFloor, dailyRoom: worst - dailyFloor,
+    dailyCap: Math.max(balance, dayStartBal) - dailyFloor, live, liveEst: live && (w.evalBaseEst || w.evalDay.est),
+    maxAmt, maxFloor, maxRoom: worst - maxFloor, peak, breach, passed, days, risk,
+    lossesToday: risk > 0 ? Math.floor(Math.max(0, worst - dailyFloor) / risk) : 0, lossesTotal: risk > 0 ? Math.floor(Math.max(0, worst - maxFloor) / risk) : 0,
     st: calcStats(trades),
   };
 }
@@ -1547,7 +1554,7 @@ function renderEval(el, arg) {
     <div class="grid split" style="margin-top:14px">
       <div class="card"><h3>Saldo evala <span class="right muted" style="font-size:12px">linie: cel · limit dzienny · max strata</span></h3><div class="chart-box" id="evChart"></div></div>
       <div class="card"><h3>Dni</h3><div id="evDays" class="tbl-wrap"></div></div>
-    </div>`;
+    </div>${evalHistoryHTML(acc)}`;
   updateEvalLive();
   const e = evalStats(acc);
   // wykres salda
@@ -1573,6 +1580,49 @@ function renderEval(el, arg) {
   for (const t of e.trades) { const d = new Date(t.closedAt); d.setUTCHours(hh || 0, mm || 0, 0, 0); if (d.getTime() > t.closedAt) d.setTime(d.getTime() - DAY); const k = d.getTime(); const o = byDay.get(k) || { pnl: 0, n: 0 }; o.pnl += net(t); o.n++; byDay.set(k, o); }
   $('#evDays').innerHTML = byDay.size ? `<table class="tbl"><thead><tr><th>Dzień</th><th class="r">Trejdy</th><th class="r">PnL</th><th class="r">Limit</th></tr></thead><tbody>${[...byDay.entries()].sort((a, b) => b[0] - a[0]).map(([k, o]) => `<tr style="cursor:default"><td>${fmtDate(k + 1, false)}</td><td class="r muted">${o.n}</td><td class="r num ${cls(o.pnl)}">${fmtMoney(o.pnl)}</td><td class="r muted">${o.pnl < 0 ? fmtPct((-o.pnl / e.dailyAmt) * 100, 0) : '—'}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">Brak zamkniętych trejdów od startu evala.</div>';
 }
+function endEvalModal() {
+  const acc = curAcc(); if (!acc?.eval) return;
+  const e = evalStats(acc);
+  const ov = document.createElement('div');
+  ov.className = 'overlay'; ov.style.justifyContent = 'center';
+  ov.innerHTML = `<div class="modal"><h2>Zakończ ten eval</h2>
+    <form class="grid" style="gap:12px">
+      <div class="hint">Wynik tego podejścia: <b class="${cls(e.realized)}">${fmtMoney(e.realized)}</b> · ${e.st.n} trejdów · start ${fmtDate(e.ev.startDate, false)}. Trejdy zostają w dzienniku, a liczniki evala startują od zera.</div>
+      <label class="f">Jak się skończył?<select name="result">
+        <option value="oblany" ${e.breach ? 'selected' : ''}>Oblany</option><option value="zdany" ${e.passed ? 'selected' : ''}>Zdany</option><option value="przerwany" ${!e.breach && !e.passed ? 'selected' : ''}>Przerwany / reset</option></select></label>
+      <label class="f">Notatka (czego się nauczyłem)<textarea name="note" rows="3" placeholder="np. za duży size, 2 straty z rzędu przekroczyły limit przez opłaty i poślizg"></textarea></label>
+      <div class="grid g2">
+        <label class="f">Nowy eval – wielkość konta $<input type="number" step="any" name="size" value="${e.size}"></label>
+        <label class="toggle" style="align-self:end"><input type="checkbox" name="restart" checked> Zacznij nowy eval od teraz</label>
+      </div>
+      <div class="row" style="justify-content:flex-end"><button type="button" class="btn ghost" data-cancel>Anuluj</button><button class="btn primary">Zapisz</button></div>
+    </form></div>`;
+  document.body.appendChild(ov);
+  const f = $('form', ov);
+  ov.onclick = (ev) => { if (ev.target === ov || ev.target.dataset.cancel !== undefined) ov.remove(); };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const hist = [...(acc.eval.history || []), { start: e.ev.startDate, end: Date.now(), result: f.result.value, pnl: +e.realized.toFixed(2), trades: e.st.n, size: e.size, note: f.note.value.trim() }];
+    const restart = f.restart.checked;
+    const evalCfg = restart ? { ...acc.eval, size: Number(f.size.value) || e.size, startDate: Date.now(), adjust: 0, history: hist } : { ...acc.eval, history: hist, ended: Date.now() };
+    try {
+      await api('/api/accounts/' + acc.id, { method: 'PUT', body: { eval: evalCfg, evalReset: restart } });
+      ov.remove();
+      await reloadSettings();
+      route();
+      toast(restart ? 'Nowy eval wystartował' : 'Zapisano wynik evala', restart ? 'Liczniki od zera, saldo z Bybit jako baza.' : '', 'ok');
+    } catch (err) { toast('Błąd', err.message, 'err'); }
+  };
+}
+function evalHistoryHTML(acc) {
+  const h = acc.eval?.history || [];
+  if (!h.length) return '';
+  return `<div class="card" style="margin-top:14px"><h3>Poprzednie podejścia</h3><table class="tbl"><thead><tr><th>Okres</th><th>Wynik</th><th class="r">PnL</th><th class="r">Trejdy</th><th>Notatka</th></tr></thead><tbody>
+    ${h.slice().reverse().map((x) => `<tr style="cursor:default"><td class="muted">${fmtDate(x.start, false)} – ${fmtDate(x.end, false)}</td>
+      <td><span class="pill ${x.result === 'zdany' ? 'long' : x.result === 'oblany' ? 'short' : 'tag'}">${esc(x.result)}</span></td>
+      <td class="r num ${cls(x.pnl)}">${fmtMoney(x.pnl)}</td><td class="r muted">${x.trades}</td><td class="muted" style="white-space:normal">${esc(x.note || '')}</td></tr>`).join('')}
+  </tbody></table></div>`;
+}
 function updateEvalLive() {
   const box = $('#evalBox'); if (!box) return;
   const acc = curAcc(); if (!acc?.eval) return;
@@ -1581,13 +1631,15 @@ function updateEvalLive() {
     : e.passed ? '<span class="pill long" style="font-size:13px;padding:3px 10px">✓ CEL OSIĄGNIĘTY</span>' : '<span class="pill tag" style="font-size:13px;padding:3px 10px">W trakcie</span>';
   const resetIn = e.nextReset - Date.now();
   const tgtPct = (e.realized / e.targetAmt) * 100;
-  const dailyUsed = Math.max(0, -e.todayPnl), maxUsed = Math.max(0, e.base - e.equity);
+  const maxUsed = Math.max(0, e.base - Math.min(e.balance, e.equity));
   box.innerHTML = `<div class="card ev-head">
       <div><div class="muted" style="font-size:12px">${esc(acc.name)} · ${fmtMoney(e.size, false, 0)} · start ${fmtDate(e.ev.startDate, false)} · ${e.days} dni handlu · ${e.st.n} trejdów</div>
         <div class="row" style="gap:14px;margin-top:4px"><span class="ev-big num">${fmtMoney(e.equity, false)}</span>${status}</div>
         <div class="muted" style="font-size:12px;margin-top:2px">saldo ${fmtMoney(e.balance, false)}${e.positions.length ? ` · otwarte: <b class="${cls(e.upnl)}">${fmtMoney(e.upnl)}</b>` : ''} · wynik <b class="${cls(e.realized)}">${fmtMoney(e.realized)} (${fmtPct(e.profitPct, 2)})</b></div>
+        <div class="dim" style="font-size:11px;margin-top:3px">${e.live ? `● saldo z Bybit na żywo${e.liveEst ? ' (baza szacowana z trejdów – dokładna od następnego dnia lub po „Nowy eval”)' : ''}` : '○ liczone z zaimportowanych trejdów – może się spóźniać o kilka sekund'}</div>
         ${e.breach ? `<div class="neg" style="font-size:12px;margin-top:4px">${e.breach.type === 'daily' ? 'Przekroczony dzienny limit straty' : 'Przekroczona maksymalna strata'} ${e.breach.live ? '(na bieżącym equity)' : '– ' + fmtDate(e.breach.at) + ' (wg zamkniętych trejdów)'}. Sprawdź status w panelu CFT.</div>` : ''}
       </div>
+      <div class="row" style="gap:6px;align-self:flex-start">${box.dataset.compact ? '' : `<button class="btn sm" onclick="accountModal(curAcc())">Zasady</button>`}<button class="btn sm ${e.breach ? 'primary' : ''}" onclick="endEvalModal()">${e.breach ? 'Oblany → zacznij nowy' : 'Zakończ / nowy eval'}</button></div>
     </div>
     <div class="grid g3" style="margin-top:14px">
       <div class="card ev-card"><div class="ev-l">🎯 Do zdania</div>
@@ -1596,8 +1648,9 @@ function updateEvalLive() {
         <div class="ev-s">${fmtMoney(e.realized)} z ${fmtMoney(e.targetAmt, false)} (${fmtPct(Math.max(0, tgtPct), 0)}) · cel ${e.ev.target}% = saldo ${fmtMoney(e.targetBal, false)}${e.risk ? ` · ok. ${Math.max(0, Math.ceil(e.toTarget / (e.risk * 2)))} wygranych po 2R` : ''}</div></div>
       <div class="card ev-card"><div class="ev-l">📅 Dzienny limit straty <span class="dim">· reset za ${fmtDur(resetIn)}</span></div>
         <div class="ev-v num" style="color:${roomColor(e.dailyRoom, e.dailyAmt)}">zapas ${fmtMoney(Math.max(0, e.dailyRoom), false)}</div>
-        ${evalBar((dailyUsed / e.dailyAmt) * 100, roomColor(e.dailyRoom, e.dailyAmt))}
-        <div class="ev-s">dziś ${fmtMoney(e.todayPnl)} · limit −${fmtMoney(e.dailyAmt, false)} (${e.ev.daily}%) · oblanie przy equity ${fmtMoney(e.dailyFloor, false)}${e.risk ? ` · <b>${e.lossesToday}</b> strat po ${fmtMoney(e.risk, false, 0)} do limitu` : ''}</div></div>
+        ${evalBar(e.dailyCap > 0 ? ((e.dailyCap - Math.max(0, e.dailyRoom)) / e.dailyCap) * 100 : 100, roomColor(e.dailyRoom, e.dailyAmt))}
+        <div class="ev-s">dziś zrealizowane <b class="${cls(e.todayRealized)}">${fmtMoney(e.todayRealized)}</b>${e.positions.length ? ` · otwarte <b class="${cls(e.upnl)}">${fmtMoney(e.upnl)}</b>` : ''}<br>
+          limit dziś: ${fmtMoney(e.dailyAmt, false, 0)}${e.todayRealized > 0 ? ` + dzisiejszy zysk ${fmtMoney(e.todayRealized, false, 0)} = <b>${fmtMoney(e.dailyAmt + e.todayRealized, false, 0)}</b>` : ''} · oblanie przy ${fmtMoney(e.dailyFloor, false)}${e.risk ? ` · <b>${e.lossesToday}</b> strat po ${fmtMoney(e.risk, false, 0)}` : ''}</div></div>
       <div class="card ev-card"><div class="ev-l">🛑 Max strata (${e.ev.maxType === 'trailing' ? 'od szczytu' : 'od startu'})</div>
         <div class="ev-v num" style="color:${roomColor(e.maxRoom, e.maxAmt)}">zapas ${fmtMoney(Math.max(0, e.maxRoom), false)}</div>
         ${evalBar((maxUsed / e.maxAmt) * 100, roomColor(e.maxRoom, e.maxAmt))}
@@ -1689,7 +1742,7 @@ function connectStream() {
         if (currentView === 'chart') updateChartPos();
         break;
       case 'orders': S.allOrders = m.data; S.orders = m.data.filter(accMatch); redrawOrderBoxes(); break;
-      case 'wallets': S.wallets = m.data; S.wallet = m.data[S.account] || null; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
+      case 'wallets': S.wallets = m.data; S.wallet = m.data[S.account] || null; updateTopbar(); updateEvalLive(); break;
       case 'conn': S.conns = m.data; S.conn = m.data[S.account] || {}; updateTopbar(); if (currentView === 'live') liveUpdate(); break;
       case 'execution':
         for (const e of m.data) if (e.type === 'Trade') toast(`${e.side === 'Buy' ? '🟢' : '🔴'} ${e.symbol} ${e.side}`, `${fmtQty(e.qty)} @ ${fmtPrice(e.price)}`, '', 3500);
