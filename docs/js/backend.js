@@ -666,7 +666,7 @@ const Backend = (() => {
 
   // ---------------- API router (te same ścieżki co wcześniej na serwerze) ----------------
   const EDITABLE = ['notes', 'setup', 'tags', 'mistakes', 'emotions', 'rating', 'stopLoss', 'takeProfit', 'risk', 'timeframe', 'followedPlan', 'mfe', 'mae', 'favorite', 'lesson', 'exitReason', 'invalidation', 'drawings'];
-  const MANUAL = ['symbol', 'side', 'qty', 'entryPrice', 'exitPrice', 'entryValue', 'pnl', 'fees', 'funding', 'leverage', 'openedAt', 'closedAt', 'category', 'status', 'exchange'];
+  const MANUAL = ['resultR', 'chartTime', 'backtest', 'symbol', 'side', 'qty', 'entryPrice', 'exitPrice', 'entryValue', 'pnl', 'fees', 'funding', 'leverage', 'openedAt', 'closedAt', 'category', 'status', 'exchange'];
   const mask = (k) => (k ? k.slice(0, 4) + '•••' + k.slice(-3) : '');
   function publicAccount(a) {
     const { apiKey, apiSecret, ...rest } = a;
@@ -679,7 +679,7 @@ const Backend = (() => {
     s.transport = transport ? transport.name : null;
     return s;
   }
-  const ACC_FIELDS = ['name', 'network', 'customRestUrl', 'categories', 'eval', 'color'];
+  const ACC_FIELDS = ['name', 'network', 'customRestUrl', 'categories', 'eval', 'color', 'kind'];
   const target = (type, id) => (type === 'trade' ? state.trades.find((x) => x.id === id) : state.drafts[id]);
   const notFound = () => { throw new Error('Nie znaleziono'); };
 
@@ -702,7 +702,7 @@ const Backend = (() => {
     }
     if (a === 'accounts') {
       if (M === 'POST') {
-        const acc = { id: accounts().length ? uid('acc_') : 'main', name: 'Konto', network: 'mainnet', customRestUrl: '', categories: ['linear'], eval: null, apiKey: '', apiSecret: '', createdAt: Date.now() };
+        const acc = { id: accounts().length || body.kind === 'backtest' ? uid(body.kind === 'backtest' ? 'bt_' : 'acc_') : 'main', name: 'Konto', network: 'mainnet', customRestUrl: '', categories: ['linear'], eval: null, apiKey: '', apiSecret: '', createdAt: Date.now() };
         for (const k of ACC_FIELDS) if (k in body) acc[k] = body[k];
         if (body.apiKey) acc.apiKey = String(body.apiKey).trim();
         if (body.apiSecret) acc.apiSecret = String(body.apiSecret).trim();

@@ -376,7 +376,7 @@ function tradesTable(list, sortable = true) {
     <tbody>${list.map((t) => `<tr data-id="${t.id}">
       <td class="muted">${fmtDate(t.closedAt)}</td>
       <td><span class="sym">${t.favorite ? '<span style="color:var(--accent)">★</span> ' : ''}${esc(t.symbol)}</span> <span class="pill ${String(t.side).toLowerCase()}">${t.side}</span>${t.liquidated ? ' <span class="pill short">LIQ</span>' : ''}</td>
-      <td class="r num ${cls(t.pnl)}"><b>${fmtMoney(t.pnl)}</b></td>
+      <td class="r num ${cls(t.pnl)}"><b>${t.backtest ? (t.pnl > 0 ? '+' : '') + fmtNum(t.pnl, 1) + 'R' : fmtMoney(t.pnl)}</b></td>
       <td class="r num">${tradeR(t)}</td>
       <td class="hide-sm">${t.setup ? `<span class="pill tag">${esc(t.setup)}</span>` : ''}</td>
       <td class="r"><span class="icons"><span class="${t.notes ? 'on' : ''}" title="Opis">${ICON.note}</span><span class="${t.screenshots?.length || t.drawings?.length ? 'on' : ''}" title="Wykres / zdjęcia">${ICON.img}</span></span><span class="chev">▾</span></td>
@@ -1084,6 +1084,7 @@ function paletteItems() {
     { ic: '✎', t: 'Trejdy bez opisu', s: 'ostatnie do uzupełnienia', run: () => { Object.assign(S.filters, { result: 'nojournal', from: '', to: '' }); store.set('journalMode', 'list'); location.hash = '#/journal'; if (currentView === 'journal') route(); } },
     { ic: '◐', t: 'Zmień motyw (jasny / ciemny)', run: toggleTheme },
     { ic: '⬇', t: 'Pobierz backup', run: () => Backend.backup() },
+    { ic: '▣', t: 'Nakładka backtestu', s: 'małe okno zawsze na wierzchu nad TradingView', k: 'B', run: () => openOverlay() },
     { ic: '⚙', t: 'Ustawienia', run: () => (location.hash = '#/settings') },
   ];
   for (const a of S.settings.accounts || []) if (a.id !== S.account) items.push({ ic: '⇄', t: `Przełącz konto: ${a.name}`, s: a.network === 'demo' ? 'demo' : 'live', run: () => switchAccount(a.id) });
@@ -1131,6 +1132,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '2') location.hash = '#/journal';
   else if (e.key === '3') location.hash = '#/results';
   else if (e.key === 'n' || e.key === 'N') manualTradeModal();
+  else if (e.key === 'b' || e.key === 'B') openOverlay();
   else if (e.key === 's' || e.key === 'S') startSync(false);
 });
 
@@ -1274,8 +1276,8 @@ function renderSettings(el) {
     <div>
       <div class="card settings-section"><h3>Konta Bybit <button class="btn sm primary right" id="addAcc">+ Dodaj konto</button></h3>
         <div class="acc-list">${(s.accounts || []).map((a) => `<div class="acc-item">
-          <div><b>${esc(a.name)}</b> ${a.eval ? '<span class="pill tag">Eval</span>' : ''} <span class="pill tag">${esc(NETWORK_NAMES[a.network] || a.network)}</span><br>
-            <span class="muted" style="font-size:12px">${a.hasKeys ? `klucz ${esc(a.apiKeyMasked)}` : '<span class="neg">brak klucza</span>'} · ${S.allTrades.filter((t) => accId(t) === a.id).length} trejdów</span>
+          <div><b>${esc(a.name)}</b> ${a.eval ? '<span class="pill tag">Eval</span>' : ''} <span class="pill tag">${a.kind === 'backtest' ? 'z nakładki' : esc(NETWORK_NAMES[a.network] || a.network)}</span><br>
+            <span class="muted" style="font-size:12px">${a.kind === 'backtest' ? 'bez klucza – trejdy z backtestu' : a.hasKeys ? `klucz ${esc(a.apiKeyMasked)}` : '<span class="neg">brak klucza</span>'} · ${S.allTrades.filter((t) => accId(t) === a.id).length} trejdów</span>
             <div class="hint" data-testres="${esc(a.id)}"></div></div>
           <div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm" data-acctest="${esc(a.id)}">Test</button><button class="btn sm" data-accedit="${esc(a.id)}">Edytuj</button></div>
         </div>`).join('') || '<div class="muted">Brak kont – dodaj pierwsze konto Bybit.</div>'}</div>
@@ -1330,7 +1332,7 @@ function renderSettings(el) {
       </div>
       <div class="card settings-section"><h3>Wygląd i skróty</h3>
         <div class="row"><button class="btn" onclick="toggleTheme()">◐ Przełącz motyw jasny / ciemny</button></div>
-        <div class="hint" style="margin-top:10px"><span class="kbd">Ctrl</span>+<span class="kbd">K</span> lub <span class="kbd">/</span> wyszukiwarka i komendy · <span class="kbd">1</span> Teraz · <span class="kbd">2</span> Dziennik · <span class="kbd">3</span> Wyniki · <span class="kbd">N</span> nowy trejd · <span class="kbd">S</span> sync · w wykresie <span class="kbd">Del</span> usuwa rysunek, <span class="kbd">Esc</span> anuluje narzędzie</div>
+        <div class="hint" style="margin-top:10px"><span class="kbd">Ctrl</span>+<span class="kbd">K</span> lub <span class="kbd">/</span> wyszukiwarka i komendy · <span class="kbd">1</span> Teraz · <span class="kbd">2</span> Dziennik · <span class="kbd">3</span> Wyniki · <span class="kbd">B</span> nakładka backtestu · <span class="kbd">N</span> nowy trejd · <span class="kbd">S</span> sync · w wykresie <span class="kbd">Del</span> usuwa rysunek, <span class="kbd">Esc</span> anuluje narzędzie</div>
       </div>
       <div class="card settings-section"><h3>Listy w dzienniku</h3>
         <div class="grid" style="gap:14px">${listEditor('setups', 'Setupy')}${listEditor('mistakes', 'Błędy')}${listEditor('emotions', 'Emocje')}</div>
@@ -1782,6 +1784,7 @@ function toggleTheme() { store.set('theme', store.get('theme', 'dark') === 'dark
 $('#syncBtn').onclick = () => startSync(false);
 $('#accSel').onchange = (e) => switchAccount(e.target.value);
 $('#palBtn').onclick = openPalette;
+$('#ovBtn').onclick = () => openOverlay();
 $('#addTradeBtn').onclick = () => manualTradeModal();
 
 (async function init() {
