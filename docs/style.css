@@ -439,3 +439,9 @@ details.stats-more[open] > summary .chev { transform: rotate(180deg); }
 .dock .badge { top: 2px; right: auto; left: 22px; }
 @media (max-width: 800px) { .toasts { bottom: 80px; right: 10px; left: 10px; } .toast { max-width: none; } }
 .ev-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ev-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.ev-sum > div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.ev-sum span { font-size: 12px; color: var(--muted); }
+.ev-sum b { font: 700 22px var(--mono); color: var(--sea); }
+.ev-sum em { font-style: normal; font-size: 11px; color: var(--dim); }
+@media (max-width: 900px) { .ev-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

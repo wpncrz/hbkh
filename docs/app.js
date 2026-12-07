@@ -1401,12 +1401,14 @@ function renderSettings(el) {
 // ====================== konto: dodawanie / edycja (z ustawieniami evala) ======================
 const NETWORK_NAMES = { mainnet: 'Live', bytick: 'Live (bytick)', demo: 'Demo', testnet: 'Testnet', custom: 'Własny URL' };
 const EVAL_PRESETS = {
-  cft1pro: { label: 'Crypto Fund Trader – 1 Phase PRO', target: 12, daily: 3, max: 5, maxType: 'static', dailyBasis: 'initial', reset: '00:00', split: 80, minDays: 0 },
+  cftTurbo: { label: 'Crypto Fund Trader – 1 Step Turbo (9% / 3% / 3%)', target: 9, daily: 3, max: 3, maxType: 'static', dailyBasis: 'initial', reset: '00:05', split: 80, minDays: 7 },
+  cft1pro: { label: 'Crypto Fund Trader – 1 Step Pro (12% / 3% / 5%)', target: 12, daily: 3, max: 5, maxType: 'static', dailyBasis: 'initial', reset: '00:05', split: 80, minDays: 7 },
+  cftClassic: { label: 'Crypto Fund Trader – 1 Step Classic (10% / 3% / 6%)', target: 10, daily: 3, max: 6, maxType: 'static', dailyBasis: 'initial', reset: '00:05', split: 80, minDays: 7 },
   custom: { label: 'Własne zasady', target: 10, daily: 5, max: 10, maxType: 'static', dailyBasis: 'initial', reset: '00:00', split: 80, minDays: 0 },
 };
 function accountModal(acc) {
   const a = acc || { name: '', network: 'mainnet', categories: ['linear'], eval: null };
-  const ev = a.eval || { preset: 'cft1pro', size: 5000, ...EVAL_PRESETS.cft1pro, startDate: Date.now(), riskPct: 0.5 };
+  const ev = a.eval || { preset: 'cftTurbo', size: 5000, ...EVAL_PRESETS.cftTurbo, startDate: Date.now(), riskPct: 0.5 };
   const ov = document.createElement('div');
   ov.className = 'overlay'; ov.style.justifyContent = 'center';
   ov.innerHTML = `<div class="modal"><h2>${acc ? 'Edytuj konto' : 'Nowe konto Bybit'}</h2>
@@ -1439,6 +1441,10 @@ function accountModal(acc) {
           <label class="f">Ryzyko / trejd %<input type="number" step="any" name="riskPct" value="${ev.riskPct ?? 0.5}"></label>
           <label class="f">Korekta salda $<input type="number" step="any" name="adjust" value="${ev.adjust || 0}" title="Jeśli saldo w panelu CFT różni się od wyliczonego"></label>
         </div>
+        <div class="grid g3">
+          <label class="f">Min. dni handlu<input type="number" step="1" name="minDays" value="${ev.minDays ?? 0}"></label>
+          <label class="f">Podział zysku %<input type="number" step="any" name="split" value="${ev.split ?? 80}"></label>
+        </div>
         <div class="hint">Liczone z Twoich zamkniętych trejdów od daty startu + niezrealizowany PnL otwartych pozycji. Sprawdź zasady w panelu CFT i w razie różnicy popraw je tutaj.</div>
       </div>
       <div class="row" style="margin-top:6px">${acc ? '<button type="button" class="btn ghost danger" data-del>Usuń konto</button>' : ''}<span style="flex:1"></span><button type="button" class="btn ghost" data-cancel>Anuluj</button><button class="btn primary">Zapisz</button></div>
@@ -1448,7 +1454,7 @@ function accountModal(acc) {
   ov.onclick = (e) => { if (e.target === ov || e.target.dataset.cancel !== undefined) ov.remove(); };
   f.network.onchange = () => { $('[data-custom]', ov).style.display = f.network.value === 'custom' ? '' : 'none'; if (f.network.value === 'demo' && !acc && !f.isEval.checked) { f.isEval.checked = true; f.isEval.onchange(); } };
   f.isEval.onchange = () => { $('[data-evalcfg]', ov).style.display = f.isEval.checked ? '' : 'none'; };
-  f.preset.onchange = () => { const p = EVAL_PRESETS[f.preset.value]; for (const k of ['target', 'daily', 'max', 'maxType', 'dailyBasis', 'reset']) f[k].value = p[k]; };
+  f.preset.onchange = () => { const p = EVAL_PRESETS[f.preset.value]; for (const k of ['target', 'daily', 'max', 'maxType', 'dailyBasis', 'reset', 'minDays', 'split']) f[k].value = p[k]; };
   const del = $('[data-del]', ov);
   if (del) del.onclick = async () => {
     const n = S.allTrades.filter((t) => accId(t) === acc.id).length;
@@ -1465,7 +1471,7 @@ function accountModal(acc) {
     body.eval = f.isEval.checked ? {
       preset: f.preset.value, size: Number(f.size.value) || 0, target: Number(f.target.value), daily: Number(f.daily.value), max: Number(f.max.value),
       maxType: f.maxType.value, dailyBasis: f.dailyBasis.value, reset: f.reset.value || '00:00', startDate: fromLocalInput(f.startDate.value) || Date.now(),
-      riskPct: Number(f.riskPct.value) || 0.5, adjust: Number(f.adjust.value) || 0, split: EVAL_PRESETS[f.preset.value]?.split || 80,
+      riskPct: Number(f.riskPct.value) || 0.5, adjust: Number(f.adjust.value) || 0, split: Number(f.split.value) || 80, minDays: Number(f.minDays.value) || 0,
     } : null;
     try {
       const saved = await api('/api/accounts' + (acc ? '/' + acc.id : ''), { method: acc ? 'PUT' : 'POST', body });
@@ -1642,6 +1648,12 @@ function updateEvalLive() {
         ${e.breach ? `<div class="neg" style="font-size:12px;margin-top:4px">${e.breach.type === 'daily' ? 'Przekroczony dzienny limit straty' : 'Przekroczona maksymalna strata'} ${e.breach.live ? '(na bieżącym equity)' : '– ' + fmtDate(e.breach.at) + ' (wg zamkniętych trejdów)'}. Sprawdź status w panelu CFT.</div>` : ''}
       </div>
       <div class="row" style="gap:6px;align-self:flex-start">${box.dataset.compact ? '' : `<button class="btn sm" onclick="accountModal(curAcc())">Zasady</button>`}<button class="btn sm ${e.breach ? 'primary' : ''}" onclick="endEvalModal()">${e.breach ? 'Oblany → zacznij nowy' : 'Zakończ / nowy eval'}</button></div>
+    </div>
+    <div class="ev-sum">
+      <div><span>Możesz jeszcze stracić</span><b style="color:${roomColor(Math.min(e.dailyRoom, e.maxRoom), Math.min(e.dailyAmt, e.maxAmt))}">${fmtMoney(Math.max(0, Math.min(e.dailyRoom, e.maxRoom)), false)}</b><em>${e.maxRoom <= e.dailyRoom ? 'limit całkowity' + (e.ev.max === e.ev.daily ? ' (= dzienny – liczy się łącznie od startu)' : '') : 'limit dzienny – reset o ' + esc(e.ev.reset || '00:00') + ' UTC'}</em></div>
+      <div><span>Do zdania</span><b class="${e.toTarget <= 0 ? 'pos' : ''}">${e.toTarget <= 0 ? 'cel ✓' : fmtMoney(e.toTarget, false)}</b><em>cel +${fmtMoney(e.targetAmt, false, 0)} (${e.ev.target}%)</em></div>
+      <div><span>Dni handlu</span><b>${e.days}${e.ev.minDays ? ' / ' + e.ev.minDays : ''}</b><em>${e.ev.minDays ? (e.days >= e.ev.minDays ? 'minimum spełnione' : `jeszcze ${e.ev.minDays - e.days} dni z trejdem`) : 'bez minimum'}</em></div>
+      <div><span>Ryzyko / trejd</span><b>${fmtMoney(e.risk, false, 0)}</b><em>${e.risk ? Math.floor(Math.max(0, Math.min(e.dailyRoom, e.maxRoom)) / e.risk) + ' strat do oblania' : ''}</em></div>
     </div>
     <div class="grid g3" style="margin-top:14px">
       <div class="card ev-card"><div class="ev-l">🎯 Do zdania</div>
